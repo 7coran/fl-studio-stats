@@ -603,7 +603,7 @@ def dashboard_shapes(d, W=1180):
             text(x, y + 20 + bh + 12, str(b), 10)
     rect(x0, y + 20 + bh, col, 1, C["grid"])
     y += 20 + n * 20 + 16
-    text(P, y, f"Made with {APP} · github.com/7coran/fl-kit · computed on this PC, nothing uploaded", 10)
+    text(P, y, f"Made with {APP} · github.com/7coran/fl-studio-stats · computed on this PC, nothing uploaded", 10)
     return out, y + 16
 
 
@@ -634,7 +634,7 @@ def dashboard_summary(d):
     ins = ", ".join(n for n, _ in d["inst"][:3])
     return (f"{fmt_hours(d['total'])} hours in FL Studio across {d['projects']} projects · {d['active_days']} active "
             f"days · longest streak {d['longest_streak']} days · busiest {d['busiest']} · top FX: {fx} · "
-            f"top instruments: {ins}  (FL Kit: github.com/7coran/fl-kit)")
+            f"top instruments: {ins}  (FL Kit: github.com/7coran/fl-studio-stats)")
 
 
 # ===========================================================================

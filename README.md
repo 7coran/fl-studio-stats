@@ -1,4 +1,4 @@
-# FL Kit
+# FL Kit — FL Studio stats & one-key plugin hotkeys
 
 Your FL Studio stats + one-key plugin loading. Free, open source, offline. Windows and Linux (FL under Wine). Python 3.8+, no installs.
 
