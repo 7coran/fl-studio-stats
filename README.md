@@ -1,49 +1,58 @@
 # FL Kit
 
-FL Studio project time, plugin usage and hotkeyed plugin menus in one app. Windows, Python 3.8+, no installs.
+Your FL Studio stats + one-key plugin loading. Free, open source, offline. Windows and Linux (FL under Wine). Python 3.8+, no installs.
 
-![Plugin menus tab](docs/menus.png)
+![Stats](docs/stats.png)
 
 ## Run
-`FL Kit.bat` (or `python flkit.py`). Close FL before **Apply**. Restart FL to see the menus.
+- **Windows:** `FL Kit.bat` (or `python flkit.py`)
+- **Linux/macOS:** `./flkit.sh`. Needs `python3-tk`. Finds FL in `~/.wine`, `$WINEPREFIX`, Bottles, Lutris and PlayOnLinux prefixes, or in `~/Documents/Image-Line`.
+
+Close FL before **Apply**, then restart FL to see the new menus.
 
 ## Tabs
 | Tab | Does |
 |---|---|
-| **Projects** | Reads every `.flp` (backups skipped): time spent, created, saved, FL version, plugin count. Sort, filter, CSV, double-click opens in FL. Cached, so rescans are quick. |
-| **Plugins** | Every installed plugin with usage (projects / uses / last used), key and folder. Right-click to **Set key** or **Move to folder**. |
-| **Plugin menus** | 31 hotkeys per menu (Mixer FX, Instruments), names style, live preview, **Apply** / **Restore backup**. |
+| **Stats** | Hours in FL, active days, streaks, sessions, a 12-month daily calendar, a day × hour activity heatmap, hours per month, top effects/instruments and a tempo histogram. Hover for values. **Save stats card** writes a standalone HTML page to share; **Copy summary** copies a one-line text version. |
+| **Projects** | Every `.flp`: time spent, created, saved, FL version, plugins. Sort, filter, export CSV. Double-click opens the project. |
+| **Plugins** | Every installed plugin with usage (projects / uses / last used), its key and its folder. Right-click to **Set key** or **Move to folder**. |
+| **Plugin menus** | 31 hotkeys per menu (Mixer FX, Instruments), name styles, live preview, **Apply** / **Restore backup**. |
+
+## How the stats work
+- **Hours:** FL's own per-project time counter, read from the project file. Not an estimate.
+- **Activity:** every save FL made, including the thousands of copies in the `Backup` folders, gives a real timeline for the calendar, heatmap, streaks and sessions (a new session starts after a 45-minute gap). Each project's hours are spread over the days it was saved on, so the daily totals add up exactly to the total.
+- Everything is computed on your PC. No account, no upload, no tracking.
 
 ## Hotkeys
-- Open FL's add-plugin menu and press the key to load that plugin.
+- Open FL's add-plugin menu and press a key to load that plugin.
 - Keys in hand order: `D W A E F Q R X Z 2 3 1 4 G V B 5 H Y 6 U J N 7 I K 8 O L 9 0`.
-- **C S T M P are never used** (FL's own menu keys).
-- **Fill empty by usage** / **Re-rank all by usage** use the Projects scan. **Import current FL menus** reads the existing layout, including the old `sort_plugins.py` one.
+- **C S T M P are never used**, so FL's own menu keys keep working.
+- **Fill empty by usage** and **Re-rank all by usage** use your scan. **Import current FL menus** reads your existing layout, including one made by the old `sort_plugins.py`.
 
 ## Names
-- **Folder entries start with**: 18 styles (mixed symbols, shapes, stars, dots, arrows, suits, fill bars, braille, tree `├ … ╰`, numbers, circled ①②, one fixed symbol, none, custom). The preview shows the result.
-- **Line names up** (on by default): pads each symbol (and each hotkey letter) with Unicode spaces to the same width, measured from the real font files (Segoe UI + Windows fallback fonts) and rounded to whole pixels at the set px size. Names start in one column.
-- **A–Z kept**: symbols are given out in the order Windows sorts them (`CompareStringEx`). If a style would break A–Z in a folder, that folder falls back to another style and the preview says so.
-- Full names by default. Optional: remove `Fruity `; shorten names in vendor folders (`kHs`, `RX 11`, `AVOX`, `Valhalla`…).
+- **18 entry styles**: mixed symbols, shapes, stars, dots, arrows, suits, fill bars, braille, tree `├ … ╰`, numbers, circled ①②, one fixed symbol, none, custom.
+- **Line names up** (on by default): pads symbols and hotkey letters with Unicode spaces to equal width, measured from the font files and rounded to whole pixels, so names start in one column.
+- **A–Z kept**: on Windows, symbols are handed out in the order Windows sorts them (`CompareStringEx`). Any folder where a style would break A–Z falls back to another style, and the preview says so.
+- Full plugin names by default. Optional: drop `Fruity `; shorten names in vendor folders (`kHs`, `RX 11`, `AVOX`, `Valhalla`…).
 - Folders: `› Category`, vendor subfolders (Antares, FabFilter, iZotope), `›› kHz` (Kilohearts), `›› Not Noise` (non-audio tools).
 
 ## Safety
-- Only reads `.flp` files and `Plugin database\Installed`.
-- **Apply** first moves the current `Effects`/`Generators` menus to `Documents\Image-Line\Plugin database backups\<date>`. **Restore backup** puts any of them back. The oldest is FL's original.
+- Read-only for `.flp` files and `Plugin database/Installed`.
+- **Apply** first moves the current menus to `Image-Line/Plugin database backups/<date>`. **Restore backup** puts any of them back; the oldest is FL's original.
 
 ## CLI
 ```
-python flkit.py scan [FOLDER…] [--csv out.csv]   time + plugin usage
-python flkit.py import                           read current FL menus into settings
-python flkit.py preview [--kind Generators] [--all]
-python flkit.py apply [--yes]
-python flkit.py restore [STAMP]
+python flkit.py stats [FOLDER…] [--html card.html]   summary + stats card
+python flkit.py scan  [FOLDER…] [--csv out.csv]      per-project time + plugin usage
+python flkit.py import | preview [--kind Generators] [--all] | apply [--yes] | restore [STAMP]
 ```
-Settings: `flkit_config.json` next to the script (`FLKIT_HOME` to move it).
+Settings and cache are saved next to the script (set `FLKIT_HOME` to move them).
 
 ## Notes
-- FL 25+ writes FLP event 172 with a non-standard size; the parser handles it (other FLP readers lose sync there).
-- If a folder still shows out of A–Z in FL, use **Numbers**, **Tree** or a **Same:** style. Those sort correctly under any rule.
+- FL 25+ writes FLP event 172 with a non-standard size. FL Kit handles it; other FLP readers lose sync there (that's how project time was found in 240/240 test projects instead of 100).
+- Under Wine, menu order follows Wine's sorting. If a folder shows out of A–Z, use **Numbers**, **Tree** or a **Same:** style; those sort correctly everywhere.
 - Replaces `flp_plugin_stats.py` and `sort_plugins.py`.
+
+![Plugin menus](docs/menus.png)
 
 MIT licence.

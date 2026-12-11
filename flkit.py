@@ -64,6 +64,18 @@ DEFAULTS = {
 # ===========================================================================
 # Config / paths
 # ===========================================================================
+def wine_prefixes():
+    """Wine/Bottles/Lutris prefixes that may hold FL Studio (Linux, macOS)."""
+    home = os.path.expanduser("~")
+    cands = [os.environ.get("WINEPREFIX", ""), os.path.join(home, ".wine")]
+    for pat in (".local/share/bottles/bottles", "Games", ".var/app/com.usebottles.bottles/data/bottles/bottles",
+                ".local/share/lutris/prefixes", ".PlayOnLinux/wineprefix"):
+        base = os.path.join(home, pat)
+        if os.path.isdir(base):
+            cands += [os.path.join(base, d) for d in os.listdir(base)]
+    return [p for p in cands if p and os.path.isdir(os.path.join(p, "drive_c"))]
+
+
 def documents_dir():
     if os.name == "nt":
         try:
@@ -72,7 +84,36 @@ def documents_dir():
                 return buf.value
         except Exception:
             pass
-    return os.path.join(os.path.expanduser("~"), "Documents")
+        return os.path.join(os.path.expanduser("~"), "Documents")
+    # Linux/macOS: FL under Wine keeps Image-Line in the prefix's Documents (often linked to ~/Documents)
+    found = []
+    for pre in wine_prefixes():
+        users = os.path.join(pre, "drive_c", "users")
+        for u in (os.listdir(users) if os.path.isdir(users) else []):
+            for docs in ("Documents", "My Documents"):
+                p = os.path.join(users, u, docs)
+                if os.path.isdir(os.path.join(p, "Image-Line")):
+                    found.append(p)
+    home_docs = os.path.join(os.path.expanduser("~"), "Documents")
+    if os.path.isdir(os.path.join(home_docs, "Image-Line")) or not found:
+        return home_docs
+    return found[0]
+
+
+def open_path(path, reveal=False):
+    """Open a file (or its folder) with the system's default app."""
+    if os.name == "nt":
+        if reveal:
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        else:
+            os.startfile(path)
+        return
+    target = os.path.dirname(path) if reveal else path
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    try:
+        subprocess.Popen([opener, target])
+    except OSError:
+        pass
 
 
 def default_db():
@@ -114,12 +155,17 @@ def load_config(path=CONFIG_PATH):
 
 
 def screen_px():
-    """FL's menu text in pixels: 9 pt at the current Windows DPI."""
+    """FL's menu text in pixels: 9 pt at the current display DPI."""
     dpi = 96
     if os.name == "nt":
         try:
             dpi = ctypes.windll.user32.GetDpiForSystem()
         except Exception:
+            pass
+    else:
+        try:
+            dpi = int(os.environ.get("FLKIT_DPI", "0")) or 96
+        except ValueError:
             pass
     return max(8, round(9 * dpi / 72))
 
@@ -127,7 +173,7 @@ def screen_px():
 # ===========================================================================
 # FLP parsing (project time + plugins)
 # ===========================================================================
-EV_VERSION, EV_INSERT, EV_INTERNAL, EV_TIME = 199, 236, 201, 237
+EV_VERSION, EV_INSERT, EV_INTERNAL, EV_TIME, EV_TEMPO = 199, 236, 201, 237, 156
 VST_NAME, VST_PATH, VST_VENDOR = 54, 55, 56
 NOT_PLUGINS = {"", "Fruity NoteBook", "Fruity NoteBook 2", "Fruity Wrapper"}
 # FL 25+ writes event 172 as a flag byte + 2 or 4 bytes; the standard id ranges get it wrong.
@@ -215,7 +261,7 @@ def project_info(path):
     with open(path, "rb") as f:
         data = f.read()
     utf16, in_mixer = True, False
-    version, created, spent = "", None, None
+    version, created, spent, bpm = "", None, None, None
     plugins, wrappers, named = [], defaultdict(int), defaultdict(int)
     for eid, val in iter_events(data):
         role = "Effect" if in_mixer else "Instrument"
@@ -229,6 +275,8 @@ def project_info(path):
             c, s = struct.unpack_from("<dd", val)
             if _valid_time(c, s):
                 created, spent = c, s
+        elif eid == EV_TEMPO and bpm is None and len(val) == 4:
+            bpm = struct.unpack("<I", val)[0] / 1000
         elif eid == EV_INSERT:
             in_mixer = True
         elif eid == EV_INTERNAL:
@@ -259,6 +307,7 @@ def project_info(path):
         if created else "",
         "spent_h": round(spent * 24, 4) if spent is not None else None,
         "plugins": plugins,
+        "bpm": bpm if bpm and 10 < bpm < 1000 else None,
     }
 
 
@@ -292,7 +341,7 @@ def scan_projects(folders, include_backups=False, progress=None, cache_path=CACH
             st = os.stat(path)
             sig = [st.st_mtime, st.st_size]
             hit = cache.get(path)
-            if hit and hit[0] == sig:
+            if hit and hit[0] == sig and "bpm" in hit[1]:
                 info = hit[1]
             else:
                 info = project_info(path)
@@ -333,6 +382,259 @@ def fmt_hours(h):
         return "–"
     m = int(round(h * 60))
     return f"{m // 60}:{m % 60:02d}"
+
+
+# ===========================================================================
+# Stats dashboard (computed locally, nothing uploaded)
+# ===========================================================================
+SAVE_TAG = re.compile(r"\s*\((?:overwritten|autosaved)\b.*\)$", re.I)
+
+
+def collect_saves(folders):
+    """Every save FL made (projects + Backup copies): [(path, mtime)]. Stat only, no parsing."""
+    out = []
+    for path in find_flps(folders, include_backups=True):
+        try:
+            out.append((path, os.path.getmtime(path)))
+        except OSError:
+            pass
+    return out
+
+
+def compute_dashboard(projects, saves, stats, today=None):
+    today = today or dt.date.today()
+    by_key = {}
+    for pr in projects:
+        d, f = os.path.split(pr["path"])
+        by_key[(os.path.normcase(d), os.path.splitext(f)[0].casefold())] = pr["path"]
+    events = defaultdict(list)                     # project path -> save times
+    times = []
+    for path, mt in saves:
+        times.append(mt)
+        d, f = os.path.split(path)
+        stem = os.path.splitext(f)[0]
+        if os.path.basename(d).lower() == "backup":
+            key = (os.path.normcase(os.path.dirname(d)), SAVE_TAG.sub("", stem).casefold())
+        else:
+            key = (os.path.normcase(d), stem.casefold())
+        if key in by_key:
+            events[by_key[key]].append(mt)
+    # spread each project's FL-measured time over the days it was saved on
+    daily = defaultdict(float)
+    for pr in projects:
+        h = pr["spent_h"] or 0
+        ev = events.get(pr["path"]) or [dt.datetime.fromisoformat(pr["saved"]).timestamp()]
+        for t in ev:
+            daily[dt.date.fromtimestamp(t)] += h / len(ev)
+    if not times:                                  # no save history found: use each project's last save
+        times = [dt.datetime.fromisoformat(pr["saved"]).timestamp() for pr in projects]
+    heat = [[0] * 24 for _ in range(7)]
+    for t in times:
+        x = dt.datetime.fromtimestamp(t)
+        heat[x.weekday()][x.hour] += 1
+    days = sorted({dt.date.fromtimestamp(t) for t in times})
+    longest = run = 0
+    prev = None
+    for d in days:
+        run = run + 1 if prev and (d - prev).days == 1 else 1
+        longest, prev = max(longest, run), d
+    cur = 0
+    if days and (today - days[-1]).days <= 1:
+        dset, d = set(days), days[-1]
+        while d in dset:
+            cur, d = cur + 1, d - dt.timedelta(days=1)
+    sessions, last = [], None
+    for t in sorted(times):
+        if last is None or t - last > 45 * 60:
+            sessions.append([t, t])
+        else:
+            sessions[-1][1] = t
+        last = t
+    monthly = defaultdict(float)
+    for d, h in daily.items():
+        monthly[(d.year, d.month)] += h
+    tempos = [pr["bpm"] for pr in projects if pr.get("bpm")]
+    fx = sorted(((n, s["projects"]) for n, s in stats.items() if s["fx"] >= s["inst"] and n != "Unknown VST"),
+                key=lambda t: -t[1])
+    inst = sorted(((n, s["projects"]) for n, s in stats.items() if s["inst"] > s["fx"] and n != "Unknown VST"),
+                  key=lambda t: -t[1])
+    wd, hr = max(((w, h) for w in range(7) for h in range(24)), key=lambda t: heat[t[0]][t[1]], default=(0, 0))
+    total = sum(pr["spent_h"] or 0 for pr in projects)
+    longest_proj = max(projects, key=lambda p: p["spent_h"] or 0, default=None)
+    return {
+        "today": today, "daily": dict(daily), "heat": heat, "monthly": dict(monthly), "tempos": tempos,
+        "fx": fx, "inst": inst, "total": total, "projects": len(projects), "active_days": len(days),
+        "longest_streak": longest, "current_streak": cur, "sessions": len(sessions),
+        "avg_session": (sum(b - a for a, b in sessions) / len(sessions) / 3600 + 0.25) if sessions else 0,
+        "busiest": f"{'Mon Tue Wed Thu Fri Sat Sun'.split()[wd]} {hr:02d}:00" if times else "–",
+        "longest_proj": (os.path.splitext(os.path.basename(longest_proj["path"]))[0], longest_proj["spent_h"])
+        if longest_proj else ("–", 0),
+        "saves": len(times),
+    }
+
+
+# one-hue (FL orange) sequential ramp on a dark surface; level 0 = no activity
+DASH = {"bg": "#1e1f22", "panel": "#26282c", "empty": "#33363b", "ink": "#e9e9ea", "muted": "#9a9ca1",
+        "grid": "#3a3d42", "ramp": ["#5a3a1a", "#8a5520", "#c07426", "#ee962f", "#ffc070"]}
+
+
+def _level(v, cuts):
+    return sum(v >= c for c in cuts)
+
+
+def dashboard_shapes(d, W=1180):
+    """Layout as primitives so the app canvas and the HTML card draw the same thing.
+    ("rect", x, y, w, h, fill, tip) / ("text", x, y, str, px, color, anchor, bold)"""
+    C, P, out = DASH, 20, []
+    rect = lambda x, y, w, h, f, tip="": out.append(("rect", x, y, w, h, f, tip))  # noqa: E731
+    text = lambda x, y, s, px=12, c=C["muted"], a="w", b=False: out.append(("text", x, y, s, px, c, a, b))  # noqa
+    y = P
+    tiles = [(fmt_hours(d["total"]), "hours in FL"), (str(d["projects"]), "projects"),
+             (str(d["active_days"]), "active days"), (f"{d['longest_streak']} d", "longest streak"),
+             (f"{d['current_streak']} d", "current streak"), (str(d["sessions"]), "sessions"),
+             (fmt_hours(d["avg_session"]), "avg session"), (d["busiest"], "busiest hour")]
+    gap = 10
+    tw = (W - 2 * P - gap * (len(tiles) - 1)) / len(tiles)
+    for i, (v, lab) in enumerate(tiles):
+        x = P + i * (tw + gap)
+        rect(x, y, tw, 64, C["panel"])
+        text(x + 12, y + 24, v, 20, C["ink"], b=True)
+        text(x + 12, y + 48, lab, 11)
+    y += 64 + 28
+
+    # calendar: last 53 weeks, daily hours
+    text(P, y, "Hours per day — last 12 months", 13, C["ink"], b=True)
+    y += 18
+    end = d["today"]
+    start = end - dt.timedelta(days=end.weekday() + 52 * 7)
+    cell = min(16.0, (W - 2 * P - 34) / 53 - 3)
+    cuts = [0.01, 0.5, 1, 2, 4]
+    gx = P + 34
+    for i, lab in enumerate(["Mon", "", "Wed", "", "Fri", "", "Sun"]):
+        if lab:
+            text(P, y + 16 + i * (cell + 3) + cell / 2, lab, 10)
+    last_m = None
+    day = start
+    while day <= end:
+        wk = (day - start).days // 7
+        x = gx + wk * (cell + 3)
+        if day.month != last_m and day.day <= 7:
+            text(x, y + 6, day.strftime("%b"), 10)
+            last_m = day.month
+        h = d["daily"].get(day, 0)
+        lv = _level(h, cuts)
+        rect(x, y + 16 + day.weekday() * (cell + 3), cell, cell, C["ramp"][lv - 1] if lv else C["empty"],
+             f"{day:%a %d %b %Y} · {fmt_hours(h)}")
+        day += dt.timedelta(days=1)
+    ly = y + 16 + 7 * (cell + 3) + 6
+    lx = W - P - 5 * (cell + 3) - 70
+    text(lx - 4, ly + cell / 2, "Less", 10, a="e")
+    for i, c in enumerate([C["empty"]] + C["ramp"][1:]):
+        rect(lx + i * (cell + 3), ly, cell, cell, c)
+    text(lx + 5 * (cell + 3) + 4, ly + cell / 2, "More", 10)
+    y = ly + cell + 26
+
+    # day x hour heatmap  |  hours per month
+    half = (W - 2 * P - 30) / 2
+    text(P, y, "When you produce (saves by day and hour)", 13, C["ink"], b=True)
+    text(P + half + 30, y, "Hours per month", 13, C["ink"], b=True)
+    y += 18
+    hx = P + 34
+    cw = (half - 34) / 24 - 2
+    mx = max((v for row in d["heat"] for v in row), default=0) or 1
+    for w, lab in enumerate("Mon Tue Wed Thu Fri Sat Sun".split()):
+        text(P, y + w * 20 + 8, lab, 10)
+        for h in range(24):
+            v = d["heat"][w][h]
+            lv = 0 if not v else 1 + min(4, int(5 * (v / mx) ** 0.5))
+            rect(hx + h * (cw + 2), y + w * 20, cw, 17, C["ramp"][lv - 1] if lv else C["empty"],
+                 f"{lab} {h:02d}:00 · {v} saves")
+    for h in (0, 6, 12, 18, 23):
+        text(hx + h * (cw + 2) + cw / 2, y + 7 * 20 + 8, f"{h:02d}", 10, a="center")
+    months = []
+    m = (end.year, end.month)
+    for _ in range(12):
+        months.insert(0, m)
+        m = (m[0] - 1, 12) if m[1] == 1 else (m[0], m[1] - 1)
+    vals = [d["monthly"].get(k, 0) for k in months]
+    vm = max(vals) or 1
+    bx, bh = P + half + 30, 7 * 20 - 4
+    bw = half / 12 - 6
+    for i, (k, v) in enumerate(zip(months, vals)):
+        h = max(2, bh * v / vm) if v else 0
+        x = bx + i * (bw + 6)
+        rect(x, y + bh - h, bw, h, C["ramp"][3], f"{dt.date(k[0], k[1], 1):%b %Y} · {fmt_hours(v)}")
+        text(x + bw / 2, y + bh + 12, dt.date(k[0], k[1], 1).strftime("%b"), 10, a="center")
+        if v == vm and v:
+            text(x + bw / 2, y + bh - h - 8, fmt_hours(v), 10, C["ink"], a="center")
+    rect(bx, y + bh, half, 1, C["grid"])
+    y += 7 * 20 + 40
+
+    # top effects | top instruments | tempo
+    col = (W - 2 * P - 60) / 3
+    n = 12
+    for ci, (title, rows) in enumerate((("Top effects (projects)", d["fx"][:n]),
+                                         ("Top instruments (projects)", d["inst"][:n]))):
+        x0 = P + ci * (col + 30)
+        text(x0, y, title, 13, C["ink"], b=True)
+        vm = max((v for _, v in rows), default=1) or 1
+        lw = 150
+        for i, (name, v) in enumerate(rows):
+            yy = y + 20 + i * 20
+            short = name[:22] + ("…" if len(name) > 22 else "")
+            text(x0, yy + 7, short, 11, C["ink"])
+            w = max(3, (col - lw - 36) * v / vm)
+            rect(x0 + lw, yy, w, 14, C["ramp"][3], f"{name} · {v} projects")
+            text(x0 + lw + w + 5, yy + 7, str(v), 10)
+    x0 = P + 2 * (col + 30)
+    text(x0, y, "Tempo (BPM)", 13, C["ink"], b=True)
+    bins = list(range(60, 200, 10))
+    counts = [sum(1 for t in d["tempos"] if b <= t < b + 10 or (b == 60 and t < 60) or (b == 190 and t >= 200))
+              for b in bins]
+    vm = max(counts) or 1
+    bh, bw = n * 20 - 20, col / len(bins) - 3
+    for i, (b, c) in enumerate(zip(bins, counts)):
+        h = bh * c / vm if c else 0
+        x = x0 + i * (bw + 3)
+        rect(x, y + 20 + bh - h, bw, h, C["ramp"][3], f"{b}–{b + 9} BPM · {c} projects")
+        if c == vm:
+            text(x + bw / 2, y + 20 + bh - h - 8, f"{b}–{b + 9}", 10, C["ink"], a="center")
+        if b % 40 == 0:
+            text(x, y + 20 + bh + 12, str(b), 10)
+    rect(x0, y + 20 + bh, col, 1, C["grid"])
+    y += 20 + n * 20 + 16
+    text(P, y, f"Made with {APP} · github.com/7coran/fl-kit · computed on this PC, nothing uploaded", 10)
+    return out, y + 16
+
+
+def dashboard_html(d, W=1180):
+    shapes, H = dashboard_shapes(d, W)
+    esc = lambda s: (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))  # noqa: E731
+    parts = []
+    for s in shapes:
+        if s[0] == "rect":
+            _, x, y, w, h, f, tip = s
+            t = f"<title>{esc(tip)}</title>" if tip else ""
+            parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="2" fill="{f}">{t}</rect>')
+        else:
+            _, x, y, st, px, c, a, b = s
+            anchor = {"w": "start", "e": "end", "center": "middle"}[a]
+            weight = ' font-weight="600"' if b else ""
+            parts.append(f'<text x="{x:.1f}" y="{y:.1f}" font-size="{px}" fill="{c}" text-anchor="{anchor}" '
+                         f'dominant-baseline="middle"{weight}>{esc(st)}</text>')
+    return (f'<!DOCTYPE html><html><head><meta charset="utf-8"><title>My FL Studio stats</title>'
+            f'<style>body{{margin:0;background:{DASH["bg"]};font-family:"Segoe UI",system-ui,sans-serif}}'
+            f'svg{{display:block;margin:24px auto;max-width:100%;height:auto}}rect:hover{{stroke:#fff;stroke-width:1}}'
+            f'</style></head><body><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H:.0f}" width="{W}">'
+            + "".join(parts) + "</svg></body></html>")
+
+
+def dashboard_summary(d):
+    fx = ", ".join(n.replace("Fruity ", "") for n, _ in d["fx"][:3])
+    ins = ", ".join(n for n, _ in d["inst"][:3])
+    return (f"{fmt_hours(d['total'])} hours in FL Studio across {d['projects']} projects · {d['active_days']} active "
+            f"days · longest streak {d['longest_streak']} days · busiest {d['busiest']} · top FX: {fx} · "
+            f"top instruments: {ins}  (FL Kit: github.com/7coran/fl-kit)")
 
 
 # ===========================================================================
@@ -627,10 +929,15 @@ class TTF:
 
 
 FONT_FILES = {"Segoe UI": "segoeui.ttf", "Tahoma": "tahoma.ttf", "Arial": "arial.ttf",
-              "Verdana": "verdana.ttf", "Calibri": "calibri.ttf", "DejaVu Sans": "DejaVuSans.ttf"}
-FALLBACK_FILES = ["seguisym.ttf", "seguiemj.ttf", "segoeui.ttf", "arial.ttf", "msgothic.ttc",
-                  "DejaVuSans.ttf"]
+              "Verdana": "verdana.ttf", "Calibri": "calibri.ttf", "DejaVu Sans": "DejaVuSans.ttf",
+              "Liberation Sans": "LiberationSans-Regular.ttf", "Noto Sans": "NotoSans-Regular.ttf"}
+FALLBACK_FILES = ["seguisym.ttf", "seguiemj.ttf", "segoeui.ttf", "arial.ttf", "tahoma.ttf", "msgothic.ttc",
+                  "DejaVuSans.ttf", "LiberationSans-Regular.ttf", "NotoSans-Regular.ttf",
+                  "NotoSansSymbols-Regular.ttf", "NotoSansSymbols2-Regular.ttf"]
 PAD_CHARS = "\u200a\u202f\u2006\u2009\u2008\u205f\u2005\u0020\u2004\u2002\u2007"
+
+
+_FONT_INDEX = None
 
 
 def font_dirs():
@@ -638,8 +945,28 @@ def font_dirs():
     if os.name == "nt":
         dirs += [os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"),
                  os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts")]
-    dirs += ["/usr/share/fonts/truetype/dejavu"]
+    else:   # Wine prefix fonts first (what FL draws with), then system/user fonts
+        dirs += [os.path.join(p, "drive_c", "windows", "Fonts") for p in wine_prefixes()]
+        dirs += ["/usr/share/wine/fonts", os.path.expanduser("~/.local/share/fonts"),
+                 os.path.expanduser("~/.fonts"), "/usr/share/fonts", "/usr/local/share/fonts",
+                 "/Library/Fonts", os.path.expanduser("~/Library/Fonts")]
     return [d for d in dirs if d and os.path.isdir(d)]
+
+
+def find_font(fn):
+    """Case-insensitive search of the font folders (recursive off Windows)."""
+    global _FONT_INDEX
+    if _FONT_INDEX is None:
+        _FONT_INDEX = {}
+        for d in reversed(font_dirs()):          # earlier dirs win
+            if os.name == "nt":
+                walk = [(d, [], os.listdir(d))]
+            else:
+                walk = os.walk(d)
+            for root, _ds, files in walk:
+                for f in files:
+                    _FONT_INDEX[f.lower()] = os.path.join(root, f)
+    return _FONT_INDEX.get(fn.lower())
 
 
 class Metrics:
@@ -649,17 +976,15 @@ class Metrics:
         self.px = px or screen_px()       # menus are drawn with whole-pixel glyph advances
         self.fonts, self.primary = [], None
         files = [FONT_FILES.get(family, family.lower().replace(" ", "") + ".ttf")] + FALLBACK_FILES
-        for fn in files:
-            for d in font_dirs():
-                path = os.path.join(d, fn)
-                if os.path.exists(path):
-                    try:
-                        f = TTF(path)
-                    except Exception:
-                        continue
-                    self.fonts.append(f)
-                    self.primary = self.primary or f
-                    break
+        for fn in dict.fromkeys(files):
+            path = find_font(fn)
+            if path:
+                try:
+                    f = TTF(path)
+                except Exception:
+                    continue
+                self.fonts.append(f)
+                self.primary = self.primary or f
         self.ok = self.primary is not None
         self._combos = None
 
@@ -964,7 +1289,11 @@ def import_layout(db, cfg, plugins):
 
 def fl_running():
     if os.name != "nt":
-        return False
+        try:
+            out = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout.lower()
+            return any(x in out for x in ("fl64.exe", "fl.exe", "fl studio.exe"))
+        except Exception:
+            return False
     try:
         out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
                              creationflags=0x08000000).stdout.lower()
@@ -1053,13 +1382,17 @@ def run_gui():
             root.geometry("1280x800")
             root.minsize(980, 620)
             st = ttk.Style()
-            if "vista" in st.theme_names():
-                st.theme_use("vista")
+            for th in ("vista", "clam"):
+                if th in st.theme_names():
+                    st.theme_use(th)
+                    break
             st.configure("Treeview", rowheight=int(self.px * 1.65))
             self.nb = ttk.Notebook(root)
             self.nb.pack(fill="both", expand=True, padx=6, pady=(6, 0))
             self.status = tk.StringVar(value="")
             ttk.Label(root, textvariable=self.status, anchor="w").pack(fill="x", padx=8, pady=3)
+            self.saves, self.dash = [], None
+            self.build_stats()
             self.build_projects()
             self.build_plugins()
             self.build_menus()
@@ -1099,6 +1432,88 @@ def run_gui():
             for n, i in enumerate(rows):
                 tv.move(i, "", n)
             tv._sorted = (col, desc)
+
+        # ---------------- Stats tab
+        def build_stats(self):
+            f = ttk.Frame(self.nb, padding=6)
+            self.nb.add(f, text="  Stats  ")
+            bar = ttk.Frame(f)
+            bar.pack(fill="x", pady=(0, 4))
+            ttk.Button(bar, text="Scan projects", command=self.scan).pack(side="left")
+            ttk.Button(bar, text="Save stats card (HTML)…", command=self.save_card).pack(side="left", padx=4)
+            ttk.Button(bar, text="Copy summary", command=self.copy_summary).pack(side="left")
+            ttk.Label(bar, text="Hover for values · calculated on this PC, nothing uploaded",
+                      foreground="#777").pack(side="right")
+            fr = ttk.Frame(f)
+            fr.pack(fill="both", expand=True)
+            self.cv = tk.Canvas(fr, background=DASH["bg"], highlightthickness=0)
+            sb = ttk.Scrollbar(fr, orient="vertical", command=self.cv.yview)
+            self.cv.configure(yscrollcommand=sb.set)
+            self.cv.pack(side="left", fill="both", expand=True)
+            sb.pack(side="right", fill="y")
+            self.cv.bind("<Configure>", lambda e: self.draw_stats())
+            self.cv.bind("<Motion>", self.stats_tip)
+            self.cv.bind("<Leave>", lambda e: self.cv.delete("tipbox"))
+            self.cv.bind("<MouseWheel>", lambda e: self.cv.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+            self.cv.bind("<Button-4>", lambda e: self.cv.yview_scroll(-1, "units"))      # Linux wheel
+            self.cv.bind("<Button-5>", lambda e: self.cv.yview_scroll(1, "units"))
+            self.tips = {}
+
+        def draw_stats(self):
+            cv = self.cv
+            cv.delete("all")
+            self.tips = {}
+            W = max(900, cv.winfo_width())
+            if not self.dash:
+                cv.create_text(W / 2, 80, text="Scan your projects to see your stats.", fill=DASH["muted"],
+                               font=("Segoe UI", 13))
+                return
+            shapes, H = dashboard_shapes(self.dash, W)
+            for s in shapes:
+                if s[0] == "rect":
+                    _, x, y, w, h, fill, tip = s
+                    if w <= 0 or h <= 0:
+                        continue
+                    i = cv.create_rectangle(x, y, x + w, y + h, fill=fill, width=0)
+                    if tip:
+                        self.tips[i] = tip
+                else:
+                    _, x, y, st, px, c, a, b = s
+                    cv.create_text(x, y, text=st, fill=c, anchor={"w": "w", "e": "e", "center": "center"}[a],
+                                   font=("Segoe UI", -px, "bold" if b else "normal"))
+            cv.configure(scrollregion=(0, 0, W, H))
+
+        def stats_tip(self, e):
+            cv = self.cv
+            cv.delete("tipbox")
+            x, y = cv.canvasx(e.x), cv.canvasy(e.y)
+            hit = [i for i in cv.find_overlapping(x, y, x, y) if i in self.tips]
+            if not hit:
+                return
+            t = cv.create_text(x + 14, y - 14, text=self.tips[hit[-1]], anchor="w", fill="#111",
+                               font=("Segoe UI", -12), tags="tipbox")
+            x0, y0, x1, y1 = cv.bbox(t)
+            if x1 > cv.winfo_width() - 8:
+                cv.move(t, -(x1 - x0) - 28, 0)
+                x0, y0, x1, y1 = cv.bbox(t)
+            r = cv.create_rectangle(x0 - 6, y0 - 3, x1 + 6, y1 + 3, fill="#f2f2f2", outline="", tags="tipbox")
+            cv.tag_lower(r, t)
+
+        def save_card(self):
+            if not self.dash:
+                return
+            path = filedialog.asksaveasfilename(defaultextension=".html", initialfile="my_fl_stats.html")
+            if path:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(dashboard_html(self.dash))
+                self.status.set(f"Saved {path}")
+                open_path(path)
+
+        def copy_summary(self):
+            if self.dash:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(dashboard_summary(self.dash))
+                self.status.set("Summary copied")
 
         # ---------------- Projects tab
         def build_projects(self):
@@ -1160,12 +1575,16 @@ def run_gui():
 
             def work():
                 res = scan_projects(dirs, self.bk_var.get(), prog)
-                self.root.after(0, lambda: self.after_scan(*res))
+                saves = collect_saves(dirs)
+                self.root.after(0, lambda: self.after_scan(*res, saves=saves))
             threading.Thread(target=work, daemon=True).start()
 
-        def after_scan(self, projects, errors, cached=False):
+        def after_scan(self, projects, errors, cached=False, saves=None):
             self.projects = projects
             self.stats = usage_stats(projects)
+            self.saves = saves if saves is not None else collect_saves(self.cfg["projects_dirs"])
+            self.dash = compute_dashboard(projects, self.saves, self.stats) if projects else None
+            self.draw_stats()
             self.usage = usage_by_id(self.stats, self.plugins) if self.plugins else {}
             self.fill_projects()
             self.fill_plugins()
@@ -1206,13 +1625,11 @@ def run_gui():
 
         def open_flp(self):
             for p in self.sel_paths()[:1]:
-                if os.name == "nt":
-                    os.startfile(p)
+                open_path(p)
 
         def reveal(self):
             for p in self.sel_paths()[:1]:
-                if os.name == "nt":
-                    subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])
+                open_path(p, reveal=True)
 
         def export_projects(self):
             path = filedialog.asksaveasfilename(defaultextension=".csv", initialfile="fl_projects.csv")
@@ -1643,6 +2060,9 @@ def main(argv=None):
     s.add_argument("--backups", action="store_true")
     s.add_argument("--csv")
     s.add_argument("--top", type=int, default=15)
+    sc = sub.add_parser("stats", help="dashboard: summary + HTML stats card")
+    sc.add_argument("folders", nargs="*")
+    sc.add_argument("--html", default="my_fl_stats.html")
     sub.add_parser("import", help="read current FL menus into the config")
     p = sub.add_parser("preview", help="print the menus that apply would write")
     p.add_argument("--kind", choices=KINDS, default="Effects")
@@ -1677,6 +2097,16 @@ def main(argv=None):
                 for pr in projs:
                     w.writerow([os.path.splitext(os.path.basename(pr["path"]))[0], pr["path"], pr["spent_h"],
                                 pr["created"], pr["saved"], pr["version"], len(pr["plugins"])])
+        return 0
+
+    if args.cmd == "stats":
+        folders = args.folders or cfg["projects_dirs"]
+        projs, _ = scan_projects(folders)
+        d = compute_dashboard(projs, collect_saves(folders), usage_stats(projs))
+        with open(args.html, "w", encoding="utf-8") as f:
+            f.write(dashboard_html(d))
+        print(dashboard_summary(d))
+        print("Wrote", args.html)
         return 0
 
     plugins = load_installed(cfg["db"], cfg)
