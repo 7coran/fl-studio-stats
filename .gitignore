@@ -1,0 +1,4 @@
+flkit_config.json
+flkit_cache.json
+*.tmp
+__pycache__/
