@@ -1,14 +1,36 @@
 name: Build and release
-# Runs on every push to main. If the VERSION in flkit.py has no release yet, builds the
-# Windows .exe and the Linux binary and publishes release v<VERSION>.
+# Runs the tests on Windows and Linux on every push to main. If they pass and the VERSION in
+# flkit.py has no release yet, builds the Windows .exe and the Linux binary and publishes v<VERSION>.
 on:
   push:
-    branches: [main]
+    branches: [main, "qa/**"]
   workflow_dispatch:
 permissions:
   contents: write
 jobs:
+  test:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-22.04]
+        python: ["3.8", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb fonts-dejavu-core
+      - name: Tests (Windows)
+        if: runner.os == 'Windows'
+        run: python -m unittest discover -s tests -v
+      - name: Tests (Linux, with a virtual display for the window test)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python -m unittest discover -s tests -v
+
   version:
+    needs: test
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.v.outputs.tag }}

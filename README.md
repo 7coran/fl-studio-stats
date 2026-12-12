@@ -29,8 +29,9 @@ From source instead: `sudo apt install python3-tk`, then `./flkit.sh`.
 ## Good to know
 - Hours come from FL's own counter in each project, not an estimate.
 - Keys C, S, T, M and P are left free because FL uses them.
-- Your current menus are backed up before any change.
+- Your current menus are backed up before any change, and nothing changes if FL is holding a file open.
 - You can choose how folder entries look (symbols, numbers, tree…). Names are padded so they line up.
+- Tested automatically on Windows and Linux on every change.
 - Runs from source on Windows too: `python flkit.py`. For the command line: `python flkit.py --help`.
 
 ![Plugin menus](docs/menus.png)
