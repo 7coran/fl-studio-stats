@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FL Kit - FL Studio project time, plugin usage and hotkeyed plugin menus.
+"""FL Studio Stats - your FL Studio stats + one-key plugin loading.
 
 Windows, Python 3.8+, standard library only.
   GUI:  python flkit.py
@@ -20,10 +20,16 @@ import sys
 import threading
 from collections import defaultdict
 
-APP = "FL Kit"
-VERSION = "1.0.0"
-HERE = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.environ.get("FLKIT_HOME", HERE)
+APP = "FL Studio Stats"
+VERSION = "1.1.0"
+FROZEN = getattr(sys, "frozen", False)          # running as the packaged .exe
+HERE = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
+if FROZEN and os.name == "nt":
+    _default_data = os.path.join(os.environ.get("APPDATA", HERE), "FL Studio Stats")
+    os.makedirs(_default_data, exist_ok=True)
+else:
+    _default_data = HERE
+DATA_DIR = os.environ.get("FLKIT_HOME", _default_data)
 CONFIG_PATH = os.path.join(DATA_DIR, "flkit_config.json")
 CACHE_PATH = os.path.join(DATA_DIR, "flkit_cache.json")
 KINDS = ("Effects", "Generators")
@@ -634,7 +640,7 @@ def dashboard_summary(d):
     ins = ", ".join(n for n, _ in d["inst"][:3])
     return (f"{fmt_hours(d['total'])} hours in FL Studio across {d['projects']} projects · {d['active_days']} active "
             f"days · longest streak {d['longest_streak']} days · busiest {d['busiest']} · top FX: {fx} · "
-            f"top instruments: {ins}  (FL Kit: github.com/7coran/fl-studio-stats)")
+            f"top instruments: {ins}  ({APP}: github.com/7coran/fl-studio-stats)")
 
 
 # ===========================================================================
