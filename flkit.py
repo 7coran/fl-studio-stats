@@ -1411,8 +1411,8 @@ def list_backups(db):
     root = backups_root(db)
     if not os.path.isdir(root):
         return []
-    return sorted((d for d in os.listdir(root) if any(os.path.isdir(os.path.join(root, d, k))
-                                                      for k in KINDS)), reverse=True)
+    names = [d for d in os.listdir(root) if any(os.path.isdir(os.path.join(root, d, k)) for k in KINDS)]
+    return sorted(names, key=lambda d: (d[:17], d), reverse=True)   # newest first, by the date-time stamp
 
 
 def _new_backup_dir(db, tag=""):
@@ -2133,7 +2133,10 @@ def run_gui():
             names = list(self.pv_combo["values"])
             d = self.pv_keys[names.index(self.pv_folder.get())] if self.pv_folder.get() in names else ()
             rows = plan.menus.get(d, [])
-            fnt = tkfont.Font(family=self.cfg["font"], size=-int(self.cfg["px"] or self.px))
+            spec = (self.cfg["font"], -int(self.cfg["px"] or self.px))
+            if getattr(self, "_pv_spec", None) != spec:
+                self._pv_font, self._pv_spec = tkfont.Font(family=spec[0], size=spec[1]), spec
+            fnt = self._pv_font
             t = self.ptext
             t.configure(state="normal", font=fnt)
             t.tag_configure("folder", foreground="#9fc6ff")
@@ -2168,7 +2171,8 @@ def run_gui():
             try:
                 dest, n = apply_plans(self.cfg["db"], plans, self.plugins)
             except OSError as e:
-                messagebox.showerror(APP, f"Failed: {e}\nUse Restore backup to undo.")
+                messagebox.showerror(APP, f"Couldn't apply: {e}\n\nYour menus weren't changed. If FL Studio "
+                                          f"is open, close it and try again.")
                 return
             self.status.set(f"Done: {n} entries written. Backup: {dest}. Restart FL Studio to see them.")
 
@@ -2190,10 +2194,13 @@ def run_gui():
                 if not lb.curselection():
                     return
                 stamp = bks[lb.curselection()[0]]
+                if fl_running() and not messagebox.askyesno(APP, "FL Studio looks open. Restore anyway?",
+                                                            parent=top):
+                    return
                 try:
                     restore_backup(self.cfg["db"], stamp)
                 except OSError as e:
-                    messagebox.showerror(APP, str(e))
+                    messagebox.showerror(APP, f"Couldn't restore: {e}\n\nYour menus weren't changed.", parent=top)
                     return
                 top.destroy()
                 self.status.set(f"Restored {stamp}. Restart FL Studio.")
@@ -2207,9 +2214,24 @@ def run_gui():
 # ===========================================================================
 # CLI
 # ===========================================================================
+def _safe_console():
+    """Symbols must not crash printing: Windows consoles default to cp1252, and the windowed
+    .exe has no console at all."""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
+        if stream is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+        else:
+            try:
+                stream.reconfigure(errors="replace")
+            except (AttributeError, ValueError):
+                pass
+
+
 def main(argv=None):
     if argv is None:
         argv = sys.argv[1:]
+    _safe_console()
     if not argv:
         return run_gui()
     ap = argparse.ArgumentParser(prog="flkit", description=f"{APP} {VERSION}")
