@@ -1,12 +1,31 @@
-name: Build Windows exe and release
+name: Build and release
+# Runs on every push to main. If the VERSION in flkit.py has no release yet, builds the
+# Windows .exe and the Linux binary and publishes release v<VERSION>.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
 jobs:
-  build:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      new: ${{ steps.v.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(python3 -c 'import re;print(re.search(r"VERSION = \"(.+?)\"", open("flkit.py").read()).group(1))')"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "new=false" >> "$GITHUB_OUTPUT"; else echo "new=true" >> "$GITHUB_OUTPUT"; fi
+
+  windows:
+    needs: version
+    if: needs.version.outputs.new == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -14,17 +33,54 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install pyinstaller
-      - name: Check it runs
-        run: python flkit.py --help
-      - name: Build
-        run: pyinstaller --onefile --noconsole --name FL-Studio-Stats flkit.py
-      - name: Check the exe loads (CLI help, no window)
+      - run: python flkit.py --help
+      - run: pyinstaller --onefile --noconsole --name FL-Studio-Stats flkit.py
+      - name: Check the exe starts
         shell: pwsh
         run: |
           $p = Start-Process dist\FL-Studio-Stats.exe -ArgumentList "--help" -PassThru -Wait
           if ($p.ExitCode -ne 0) { exit 1 }
-      - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
+      - uses: actions/upload-artifact@v4
         with:
-          files: dist/FL-Studio-Stats.exe
+          name: windows
+          path: dist/FL-Studio-Stats.exe
+
+  linux:
+    needs: version
+    if: needs.version.outputs.new == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y python3-tk tk-dev
+      - run: pip install pyinstaller
+      - run: python flkit.py --help
+      - run: pyinstaller --onefile --name FL-Studio-Stats flkit.py
+      - run: ./dist/FL-Studio-Stats --help
+      - name: Package
+        run: |
+          mv dist/FL-Studio-Stats FL-Studio-Stats-linux-x86_64
+          chmod +x FL-Studio-Stats-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: FL-Studio-Stats-linux-x86_64
+
+  release:
+    needs: [version, windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          name: FL Studio Stats ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           body_path: RELEASE_NOTES.md
+          make_latest: true
+          files: |
+            windows/FL-Studio-Stats.exe
+            linux/FL-Studio-Stats-linux-x86_64

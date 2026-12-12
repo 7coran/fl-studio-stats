@@ -2,8 +2,7 @@
 
 See your FL Studio stats and load plugins with one key. Free, offline, open source.
 
-### [⬇ Download for Windows (.exe)](https://github.com/7coran/fl-studio-stats/releases/latest/download/FL-Studio-Stats.exe)
-Linux: [run from source](#linux).
+### [⬇ Download for Windows (.exe)](https://github.com/7coran/fl-studio-stats/releases/latest/download/FL-Studio-Stats.exe) · [⬇ Linux](https://github.com/7coran/fl-studio-stats/releases/latest/download/FL-Studio-Stats-linux-x86_64)
 
 ![Stats](docs/stats.png)
 
@@ -15,7 +14,7 @@ Linux: [run from source](#linux).
 Nothing is uploaded and there's no account.
 
 ## How to use it
-1. Download and run the .exe. If Windows says it's unrecognised, click **More info → Run anyway**.
+1. Download and run it. If Windows says it's unrecognised, click **More info → Run anyway**.
 2. Click **Scan projects**.
 3. For one-key plugins: open **Plugin menus**, click **Fill empty by usage**, close FL, click **Apply**, then reopen FL.
 4. In FL, open the add-plugin menu and press a key.
@@ -23,12 +22,9 @@ Nothing is uploaded and there's no account.
 **Restore backup** undoes the menu change at any time.
 
 ## Linux
-FL under Wine, Bottles or Lutris is found automatically.
-```
-sudo apt install python3-tk
-git clone https://github.com/7coran/fl-studio-stats
-cd fl-studio-stats && ./flkit.sh
-```
+Download the Linux file, then run `chmod +x FL-Studio-Stats-linux-x86_64 && ./FL-Studio-Stats-linux-x86_64`. FL under Wine, Bottles or Lutris is found automatically.
+
+From source instead: `sudo apt install python3-tk`, then `./flkit.sh`.
 
 ## Good to know
 - Hours come from FL's own counter in each project, not an estimate.
