@@ -21,7 +21,7 @@ import threading
 from collections import defaultdict
 
 APP = "FL Studio Stats"
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 FROZEN = getattr(sys, "frozen", False)          # running as the packaged .exe
 HERE = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
 if FROZEN and os.name == "nt":
@@ -179,7 +179,7 @@ def screen_px():
 # ===========================================================================
 # FLP parsing (project time + plugins)
 # ===========================================================================
-EV_VERSION, EV_INSERT, EV_INTERNAL, EV_TIME, EV_TEMPO = 199, 236, 201, 237, 156
+EV_VERSION, EV_INSERT, EV_INTERNAL, EV_TIME, EV_TEMPO, EV_PLUGIN_DATA = 199, 236, 201, 237, 156, 213
 VST_NAME, VST_PATH, VST_VENDOR = 54, 55, 56
 NOT_PLUGINS = {"", "Fruity NoteBook", "Fruity NoteBook 2", "Fruity Wrapper"}
 # FL 25+ writes event 172 as a flag byte + 2 or 4 bytes; the standard id ranges get it wrong.
@@ -269,7 +269,17 @@ def project_info(path):
     utf16, in_mixer = True, False
     version, created, spent, bpm = "", None, None, None
     plugins, wrappers, named = [], defaultdict(int), defaultdict(int)
-    for eid, val in iter_events(data):
+    others = []                    # other data events, only parsed if some VST stays unnamed
+    events = iter_events(data)
+    first = next(events, None)     # a bad header raises here, before anything is read
+    def lenient():
+        if first:
+            yield first
+        try:
+            yield from events
+        except FLPError:           # damaged or unknown tail: keep what was read
+            return
+    for eid, val in lenient():
         role = "Effect" if in_mixer else "Instrument"
         if eid == EV_VERSION:
             version = val.split(b"\x00", 1)[0].decode("ascii", "replace")
@@ -292,7 +302,18 @@ def project_info(path):
                 wrappers[role] += 1
             elif name not in NOT_PLUGINS:
                 plugins.append((name, "Image-Line", role))
+        elif eid == EV_PLUGIN_DATA and len(val) >= 16:
+            info = parse_wrapper(val)
+            if info.get(VST_NAME):
+                plugins.append((info[VST_NAME].replace(" (failed to load)", "").strip(),
+                                info.get(VST_VENDOR, ""), role))
+                named[role] += 1
         elif eid >= 210 and len(val) >= 16:
+            others.append((val, role))
+    if any(wrappers[r] > named[r] for r in wrappers):    # older layouts: look in the other blobs
+        for val, role in others:
+            if wrappers[role] <= named[role]:
+                continue
             info = parse_wrapper(val)
             if info.get(VST_NAME):
                 plugins.append((info[VST_NAME].replace(" (failed to load)", "").strip(),
@@ -320,41 +341,72 @@ def project_info(path):
 def is_backup(path):
     low = path.lower().replace("\\", "/")
     base = os.path.basename(low)
-    return "/backup/" in low or "autosave" in base or "overwritten at" in base or base.startswith("~")
+    return "/backup/" in low or "(autosaved" in base or "(overwritten " in base or base.startswith("~")
+
+
+def walk_flps(folders):
+    """Every .flp under the folders: [(path, mtime, size)]. One pass with os.scandir, whose
+    entries already carry the file times on Windows (no extra call per file)."""
+    out, seen = [], set()
+
+    def add(path, st):
+        key = os.path.normcase(os.path.abspath(path))
+        if key not in seen:
+            seen.add(key)
+            out.append((path, st.st_mtime, st.st_size))
+
+    def walk(d):
+        try:
+            it = os.scandir(d)
+        except OSError:
+            return
+        with it:
+            for e in it:
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        walk(e.path)
+                    elif e.name.lower().endswith(".flp") and e.is_file():
+                        add(e.path, e.stat())
+                except OSError:
+                    pass
+    for top in folders:
+        if os.path.isfile(top) and top.lower().endswith(".flp"):
+            try:
+                add(top, os.stat(top))
+            except OSError:
+                pass
+        else:
+            walk(top)
+    return out
 
 
 def find_flps(folders, include_backups=False):
-    seen = set()
-    for top in folders:
-        if os.path.isfile(top) and top.lower().endswith(".flp"):
-            yield top
-            continue
-        for root, _dirs, files in os.walk(top):
-            for fn in files:
-                full = os.path.join(root, fn)
-                if fn.lower().endswith(".flp") and full not in seen:
-                    if include_backups or not is_backup(full):
-                        seen.add(full)
-                        yield full
+    for path, _mt, _sz in walk_flps(folders):
+        if include_backups or not is_backup(path):
+            yield path
 
 
-def scan_projects(folders, include_backups=False, progress=None, cache_path=CACHE_PATH):
+def scan_projects(folders, include_backups=False, progress=None, cache_path=CACHE_PATH, saves=None):
+    """Read every project (cached by mtime+size). If `saves` is a list, every save FL made
+    (projects + Backup copies) is appended to it as (path, mtime), from the same walk."""
     cache = load_json(cache_path, {}) if cache_path else {}
-    files = list(find_flps(folders, include_backups))
+    entries = walk_flps(folders)
+    if saves is not None:
+        saves.extend((p, mt) for p, mt, _sz in entries)
+    files = [e for e in entries if include_backups or not is_backup(e[0])]
     out, errors, fresh = [], [], {}
-    for i, path in enumerate(files):
+    for i, (path, mtime, size) in enumerate(files):
         try:
-            st = os.stat(path)
-            sig = [st.st_mtime, st.st_size]
+            sig = [mtime, size]
             hit = cache.get(path)
             if hit and hit[0] == sig and "bpm" in hit[1]:
                 info = hit[1]
             else:
                 info = project_info(path)
             fresh[path] = [sig, info]
-            out.append(dict(info, path=path, saved=dt.datetime.fromtimestamp(st.st_mtime)
+            out.append(dict(info, path=path, saved=dt.datetime.fromtimestamp(mtime)
                             .isoformat(timespec="minutes")))
-        except (OSError, FLPError, struct.error) as e:
+        except (OSError, FLPError, struct.error, ValueError) as e:
             errors.append((path, str(e)))
         if progress and (i % 10 == 0 or i == len(files) - 1):
             progress(i + 1, len(files))
@@ -366,21 +418,32 @@ def scan_projects(folders, include_backups=False, progress=None, cache_path=CACH
     return out, errors
 
 
+def _nicer(a, b):
+    """Of two spellings of one plugin, the more readable ("Serum 2" over "Serum2", "SKY Keys" over "SKY_Keys")."""
+    score = lambda n: (n.count(" ") - n.count("_"), -n.count("."), len(n))  # noqa: E731
+    return a if score(a) >= score(b) else b
+
+
 def usage_stats(projects):
-    """name -> dict(projects, uses, fx, inst, vendor, last)"""
-    st = defaultdict(lambda: {"projects": 0, "uses": 0, "fx": 0, "inst": 0, "vendor": "", "last": ""})
+    """name -> dict(projects, uses, fx, inst, vendor, last). Spellings that differ only in
+    spaces/punctuation/case are one plugin."""
+    st = {}
     for pr in projects:
         seen = set()
         for name, vendor, role in pr["plugins"]:
-            s = st[name]
+            k = norm(name) or name
+            s = st.get(k)
+            if s is None:
+                s = st[k] = {"name": name, "projects": 0, "uses": 0, "fx": 0, "inst": 0, "vendor": "", "last": ""}
+            s["name"] = _nicer(s["name"], name)
             s["uses"] += 1
             s["fx" if role == "Effect" else "inst"] += 1
             s["vendor"] = s["vendor"] or vendor
             s["last"] = max(s["last"], pr["saved"])
-            if name not in seen:
-                seen.add(name)
+            if k not in seen:
+                seen.add(k)
                 s["projects"] += 1
-    return dict(st)
+    return {s.pop("name"): s for s in st.values()}
 
 
 def fmt_hours(h):
@@ -398,16 +461,11 @@ SAVE_TAG = re.compile(r"\s*\((?:overwritten|autosaved)\b.*\)$", re.I)
 
 def collect_saves(folders):
     """Every save FL made (projects + Backup copies): [(path, mtime)]. Stat only, no parsing."""
-    out = []
-    for path in find_flps(folders, include_backups=True):
-        try:
-            out.append((path, os.path.getmtime(path)))
-        except OSError:
-            pass
-    return out
+    return [(p, mt) for p, mt, _sz in walk_flps(folders)]
 
 
-def compute_dashboard(projects, saves, stats, today=None):
+def compute_dashboard(projects, saves, stats, today=None, plugins=None):
+    """`plugins` (optional, from load_installed): label plugins with their installed names."""
     today = today or dt.date.today()
     by_key = {}
     for pr in projects:
@@ -460,10 +518,16 @@ def compute_dashboard(projects, saves, stats, today=None):
     for d, h in daily.items():
         monthly[(d.year, d.month)] += h
     tempos = [pr["bpm"] for pr in projects if pr.get("bpm")]
-    fx = sorted(((n, s["projects"]) for n, s in stats.items() if s["fx"] >= s["inst"] and n != "Unknown VST"),
-                key=lambda t: -t[1])
-    inst = sorted(((n, s["projects"]) for n, s in stats.items() if s["inst"] > s["fx"] and n != "Unknown VST"),
-                  key=lambda t: -t[1])
+    index = PluginIndex(plugins) if plugins else None
+    fxd, instd = defaultdict(int), defaultdict(int)
+    for n, s in stats.items():
+        if n == "Unknown VST":
+            continue
+        is_fx = s["fx"] >= s["inst"]
+        pid = index.match(n, "Effects" if is_fx else "Generators") if index else None
+        (fxd if is_fx else instd)[plugins[pid].name if pid else n] += s["projects"]
+    fx = sorted(fxd.items(), key=lambda t: (-t[1], t[0].lower()))
+    inst = sorted(instd.items(), key=lambda t: (-t[1], t[0].lower()))
     wd, hr = max(((w, h) for w in range(7) for h in range(24)), key=lambda t: heat[t[0]][t[1]], default=(0, 0))
     total = sum(pr["spent_h"] or 0 for pr in projects)
     longest_proj = max(projects, key=lambda p: p["spent_h"] or 0, default=None)
@@ -700,8 +764,8 @@ def load_installed(db, cfg):
                 p.file = d.get("ps_file_filename_0", "")
                 p.nfo, p.fst = os.path.join(dp, fn), fst
                 k = (kind, norm(stem))
-                if k not in best or rank(p.fmt) < rank(best[k].fmt):
-                    best[k] = p
+                if k not in best or (rank(p.fmt), len(stem)) < (rank(best[k].fmt), len(best[k].name)):
+                    best[k] = p                    # preferred format, then the plain name (not "_x64")
     # vendor-less aliases of real plugins (iZOzoneImager2 = Ozone Imager 2)
     norms = {n for (_k, n) in best}
     for k, p in list(best.items()):
@@ -795,35 +859,51 @@ def display_name(p, cfg, in_vendor_folder=False):
     return n
 
 
-def match_installed(name, kind, plugins, _cache={}):
+class PluginIndex:
+    """FLP plugin name -> installed plugin id. Build once per plugin set."""
+
+    def __init__(self, plugins):
+        self.by_kind = {k: [(norm(p.name), p) for p in plugins.values() if p.kind == k] for k in KINDS}
+        self.cache = {}
+
+    def match(self, name, kind):
+        key = (name, kind)
+        if key not in self.cache:
+            self.cache[key] = self._match(name, kind)
+        return self.cache[key]
+
+    def _match(self, name, kind):
+        other = "Generators" if kind == "Effects" else "Effects"
+        pool = self.by_kind.get(kind, []) + self.by_kind.get(other, [])
+        n = norm(name)
+        exact = {}
+        for pn, p in pool:
+            exact.setdefault(pn, p)
+        for cand in (n, n[6:] if n.startswith("fruity") else None,
+                     norm(re.sub(r"^(fabfilter|izotope|antares|valhalla|xfer|baby audio)\s*", "", name, flags=re.I))):
+            if cand and cand in exact:
+                return exact[cand].id
+        if len(n) >= 4:
+            cands = [(pn, p) for pn, p in pool if len(pn) >= 4 and pn in n]
+            if cands:
+                return max(cands, key=lambda t: len(t[0]))[1].id
+            cands = [(pn, p) for pn, p in pool if pn.startswith(n) and len(pn) - len(n) <= 2]  # "Auto-Key" -> 2
+            if cands:
+                return min(cands, key=lambda t: len(t[0]))[1].id
+        return None
+
+
+def match_installed(name, kind, plugins):
     """FLP plugin name -> installed plugin id (or None)."""
-    key = (name, kind, id(plugins))
-    if key in _cache:
-        return _cache[key]
-    n = norm(name)
-    pool = [p for p in plugins.values() if p.kind == kind] + \
-           [p for p in plugins.values() if p.kind != kind]
-    hit = next((p for p in pool if norm(p.name) == n), None)
-    if not hit and n.startswith("fruity"):
-        hit = next((p for p in pool if norm(p.name) == n[6:]), None)
-    if not hit:
-        nv = norm(re.sub(r"^(fabfilter|izotope|antares|valhalla|xfer|baby audio)\s*", "", name, flags=re.I))
-        hit = next((p for p in pool if norm(p.name) == nv), None)
-    if not hit and len(n) >= 4:
-        cands = [p for p in pool if len(norm(p.name)) >= 4 and norm(p.name) in n]
-        hit = max(cands, key=lambda p: len(p.name)) if cands else None
-    if not hit and len(n) >= 4:                           # "Auto-Key" -> "Auto-Key 2"
-        cands = [p for p in pool if norm(p.name).startswith(n) and len(norm(p.name)) - len(n) <= 2]
-        hit = min(cands, key=lambda p: len(p.name)) if cands else None
-    _cache[key] = hit.id if hit else None
-    return _cache[key]
+    return PluginIndex(plugins).match(name, kind)
 
 
 def usage_by_id(stats, plugins):
     out = defaultdict(lambda: {"projects": 0, "uses": 0, "last": ""})
+    index = PluginIndex(plugins)
     for name, s in stats.items():
         kind = "Effects" if s["fx"] >= s["inst"] else "Generators"
-        pid = match_installed(name, kind, plugins)
+        pid = index.match(name, kind)
         if pid:
             o = out[pid]
             o["projects"] += s["projects"]
@@ -994,6 +1074,10 @@ class Metrics:
         self.ok = self.primary is not None
         self._combos = None
 
+    def has(self, ch):
+        """Can this character's width be measured (is it in one of the fonts)?"""
+        return any(f.width(ch) is not None for f in self.fonts)
+
     def w(self, s):
         total = 0.0
         for ch in s:
@@ -1033,11 +1117,15 @@ class Metrics:
         """Whitespace that brings `text` to target width: exact in whole pixels first, then in em."""
         if not self.ok:
             return " "
-        if not hasattr(self, "_pxc"):
-            self._pxc = [(em, self.pxw(st), st) for em, st in self.combos()]
-        w, p = self.w(text), self.pxw(text)
-        return min(self._pxc, key=lambda t: abs(p + t[1] - target_px) * 4 +
-                   abs(w + t[0] - target_em) * self.px + 0.05 * len(t[2]))[2]
+        key = (text, round(target_em, 5), target_px)
+        memo = self.__dict__.setdefault("_fit", {})
+        if key not in memo:
+            if not hasattr(self, "_pxc"):
+                self._pxc = [(em, self.pxw(st), st) for em, st in self.combos()]
+            w, p = self.w(text), self.pxw(text)
+            memo[key] = min(self._pxc, key=lambda t: abs(p + t[1] - target_px) * 4 +
+                            abs(w + t[0] - target_em) * self.px + 0.05 * len(t[2]))[2]
+        return memo[key]
 
 
 # ===========================================================================
@@ -1070,7 +1158,9 @@ STYLES = {
 SEPARATORS = [" · ", " │ ", " ▸ ", " – ", " : ", "  ", " ) ", " › "]
 
 
+@functools.lru_cache(maxsize=64)
 def ordered_pool(chars):
+    """The symbols in the order Windows sorts them, minus ones it ignores or ties."""
     pool, seen = [], set()
     for c in fl_sorted(set(chars)):
         if c in seen or not c.strip():
@@ -1094,10 +1184,13 @@ def spread(pool, n):
     return [pool[i * len(pool) // n] for i in range(n)]
 
 
-def style_prefixes(n, style, custom=""):
+def style_prefixes(n, style, custom="", usable=None):
+    """`usable(ch)`: optional filter for symbols (drop ones whose width can't be measured)."""
     kind, chars = STYLES.get(style, STYLES[DEFAULTS["style"]])
     if kind == "custom":
         kind, chars = "spread", custom or "•"
+    if kind == "spread" and usable:
+        chars = "".join(c for c in chars if usable(c)) or chars
     if kind == "none":
         return [""] * n
     if kind == "single":
@@ -1109,15 +1202,15 @@ def style_prefixes(n, style, custom=""):
     if kind == "tree":
         last = next((c for c in "╰└┗╘" if CMP("x" + c, "x├") > 0 and CMP(c, "├") > 0), "├")
         return ["├"] * (n - 1) + [last] if n else []
-    return spread(ordered_pool(chars), n)
+    return spread(ordered_pool("".join(sorted(set(chars)))), n)
 
 
-def assign_prefixes(groups, style, custom):
+def assign_prefixes(groups, style, custom, usable=None):
     """groups of names (each in FL order, listed one after another) -> one prefix per name,
     numbered/spread across all groups, keeping each group's order once prepended."""
     names = [n for g in groups for n in g]
     for st in (style, "Same: bullet  •", "Numbers  01 02 03"):
-        pre = style_prefixes(len(names), st, custom)
+        pre = style_prefixes(len(names), st, custom, usable)
         full = [f"{p} {n}" if p else n for p, n in zip(pre, names)]
         i, ok = 0, True
         for g in groups:
@@ -1153,7 +1246,12 @@ class Plan:
 
 def build_plan(cfg, plugins, kind, metrics=None):
     plan = Plan()
-    keys = {k: v for k, v in cfg["keys"].get(kind, {}).items() if k in KEY_ORDER and v in plugins}
+    keys, taken = {}, set()
+    for k in KEY_ORDER:                                   # one key per plugin, valid keys only
+        v = cfg["keys"].get(kind, {}).get(k)
+        if v in plugins and plugins[v].kind == kind and v not in taken:
+            keys[k] = v
+            taken.add(v)
     hot = set(keys.values())
     tree = defaultdict(list)                       # logical path -> [(name, pid)]
     for p in plugins.values():
@@ -1174,7 +1272,7 @@ def build_plan(cfg, plugins, kind, metrics=None):
         subs = fl_sorted({q[-1] for q in tree if len(q) == len(path) + 1 and q[:-1] == path})
         files = fl_sorted(items, key=lambda t: t[0])
         fnames = [n for n, _ in files]
-        pre, fell = assign_prefixes([subs, fnames], style, custom)
+        pre, fell = assign_prefixes([subs, fnames], style, custom, metrics.has if eq else None)
         if fell:
             plan.notes.append(f"{'/'.join(path)}: '{style}' would break A–Z here, used '{fell}'")
         for (n, isf), p in zip([(n, True) for n in subs] + [(n, False) for n in fnames], pre):
@@ -1222,9 +1320,10 @@ def build_plan(cfg, plugins, kind, metrics=None):
         used = set()
         rows = []
         for name, pid in items:
-            stem = label(path, name, False)
+            base = stem = label(path, name, False)
+            n = 2
             while stem.lower() in used:
-                stem += " 2"
+                stem, n = f"{base} ({n})", n + 1
             used.add(stem.lower())
             plan.files.append((d, stem, pid))
             rows.append((stem, False))
@@ -1316,49 +1415,84 @@ def list_backups(db):
                                                       for k in KINDS)), reverse=True)
 
 
-def _backup_current(db, tag=""):
+def _new_backup_dir(db, tag=""):
     stamp = dt.datetime.now().strftime("%Y-%m-%d_%H%M%S") + tag
-    dest = os.path.join(backups_root(db), stamp)
-    os.makedirs(dest, exist_ok=True)
-    for kind in KINDS:
-        src = os.path.join(db, kind)
-        if os.path.isdir(src):
-            shutil.move(src, os.path.join(dest, kind))
+    dest, n = os.path.join(backups_root(db), stamp), 2
+    while os.path.exists(dest):                           # two backups in the same second
+        dest, n = os.path.join(backups_root(db), f"{stamp}-{n}"), n + 1
+    os.makedirs(dest)
+    return dest
+
+
+def _swap_in(db, staged, tag=""):
+    """Move the current menus (for the kinds in `staged`) into a new backup folder and the
+    staged folders into their place. Undoes itself if anything fails (e.g. FL holds a file).
+    -> backup folder"""
+    dest = _new_backup_dir(db, tag)
+    moved, placed = [], []
+    try:
+        for kind in staged:
+            cur = os.path.join(db, kind)
+            if os.path.isdir(cur):
+                shutil.move(cur, os.path.join(dest, kind))
+                moved.append(kind)
+        for kind, path in staged.items():
+            os.replace(path, os.path.join(db, kind))
+            placed.append(kind)
+    except BaseException:
+        for kind in placed:
+            os.replace(os.path.join(db, kind), staged[kind])
+        for kind in moved:
+            shutil.move(os.path.join(dest, kind), os.path.join(db, kind))
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
     return dest
 
 
 def apply_plans(db, plans, plugins):
-    """Back up Effects/Generators, then write the new menus. -> backup folder"""
-    dest = _backup_current(db)
+    """Write the new menus into a staging folder, then swap them in (old ones go to a backup).
+    A failure at any point leaves FL's menus as they were. -> (backup folder, entries written)"""
+    stage = os.path.join(db, ".flkit_staging")
+    shutil.rmtree(stage, ignore_errors=True)
     n = 0
-    for kind, plan in plans.items():
-        base = os.path.join(db, kind)
-        os.makedirs(base, exist_ok=True)
-        old_new = os.path.join(dest, kind, "New")
-        if os.path.isdir(old_new):
-            shutil.copytree(old_new, os.path.join(base, "New"))
-        for d in plan.dirs:
-            os.makedirs(os.path.join(base, *d), exist_ok=True)
-        for d, stem, pid in plan.files:
-            p = plugins[pid]
-            tgt = os.path.join(base, *d, stem)
-            shutil.copyfile(p.fst, tgt + ".fst")
-            shutil.copyfile(p.nfo, tgt + ".nfo")
-            n += 1
-        with open(os.path.join(base, "_made_by_flkit.txt"), "w", encoding="utf-8") as f:
-            f.write(f"Made by {APP} {VERSION} on {dt.datetime.now():%Y-%m-%d %H:%M}. "
-                    f"Undo: Restore in {APP}. Backup: {dest}\n")
+    try:
+        for kind, plan in plans.items():
+            base = os.path.join(stage, kind)
+            os.makedirs(base)
+            old_new = os.path.join(db, kind, "New")
+            if os.path.isdir(old_new):                     # keep FL's own "New" folder
+                shutil.copytree(old_new, os.path.join(base, "New"))
+            for d in plan.dirs:
+                os.makedirs(os.path.join(base, *d), exist_ok=True)
+            for d, stem, pid in plan.files:
+                p = plugins[pid]
+                tgt = os.path.join(base, *d, stem)
+                shutil.copyfile(p.fst, tgt + ".fst")
+                shutil.copyfile(p.nfo, tgt + ".nfo")
+                n += 1
+            with open(os.path.join(base, "_made_by_flkit.txt"), "w", encoding="utf-8") as f:
+                f.write(f"Made by {APP} {VERSION} on {dt.datetime.now():%Y-%m-%d %H:%M}. "
+                        f"Undo: Restore backup in {APP}.\n")
+        dest = _swap_in(db, {k: os.path.join(stage, k) for k in plans})
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
     return dest, n
 
 
 def restore_backup(db, stamp):
+    """Put a backup's menus back (the current ones are backed up first)."""
     src = os.path.join(backups_root(db), stamp)
-    if not os.path.isdir(src):
+    kinds = [k for k in KINDS if os.path.isdir(os.path.join(src, k))]
+    if not kinds:
         raise FileNotFoundError(src)
-    _backup_current(db, "_before_restore")
-    for kind in KINDS:
-        if os.path.isdir(os.path.join(src, kind)):
-            shutil.copytree(os.path.join(src, kind), os.path.join(db, kind))
+    stage = os.path.join(db, ".flkit_staging")
+    shutil.rmtree(stage, ignore_errors=True)
+    try:
+        for k in kinds:
+            shutil.copytree(os.path.join(src, k), os.path.join(stage, k))
+        return _swap_in(db, {k: os.path.join(stage, k) for k in kinds}, "_before_restore")
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
 
 
 # ===========================================================================
@@ -1462,7 +1596,7 @@ def run_gui():
             self.cv.configure(yscrollcommand=sb.set)
             self.cv.pack(side="left", fill="both", expand=True)
             sb.pack(side="right", fill="y")
-            self.cv.bind("<Configure>", lambda e: self.draw_stats())
+            self.cv.bind("<Configure>", self.on_stats_resize)
             self.cv.bind("<Motion>", self.stats_tip)
             self.cv.bind("<Leave>", lambda e: self.cv.delete("tipbox"))
             self.cv.bind("<MouseWheel>", lambda e: self.cv.yview_scroll(-1 if e.delta > 0 else 1, "units"))
@@ -1470,7 +1604,16 @@ def run_gui():
             self.cv.bind("<Button-5>", lambda e: self.cv.yview_scroll(1, "units"))
             self.tips = {}
 
+        def on_stats_resize(self, e):
+            if e.width == getattr(self, "_stats_w", None):
+                return
+            self._stats_w = e.width
+            if getattr(self, "_stats_job", None):
+                self.root.after_cancel(self._stats_job)
+            self._stats_job = self.root.after(120, self.draw_stats)
+
         def draw_stats(self):
+            self._stats_job = None
             cv = self.cv
             cv.delete("all")
             self.tips = {}
@@ -1564,43 +1707,47 @@ def run_gui():
                 self.dirs_var.set("; ".join([x.strip() for x in cur] + [os.path.normpath(d)]))
 
         def load_cached_scan(self):
-            cache = load_json(CACHE_PATH, {})
-            if not cache:
-                return
-            projs = []
-            for path, (sig, info) in cache.items():
-                if os.path.exists(path):
-                    projs.append(dict(info, path=path, saved=dt.datetime.fromtimestamp(sig[0])
-                                      .isoformat(timespec="minutes")))
-            self.after_scan(projs, [], cached=True)
+            """Start-up: rescan in the background. The cache makes unchanged projects instant."""
+            if os.path.exists(CACHE_PATH):
+                self.scan(startup=True)
 
-        def scan(self):
+        def scan(self, startup=False):
+            if getattr(self, "_scanning", False):
+                return
             dirs = [d.strip() for d in self.dirs_var.get().split(";") if d.strip()]
             self.cfg["projects_dirs"], self.cfg["include_backups"] = dirs, self.bk_var.get()
             self.save()
-            self.status.set("Scanning…")
+            self._scanning = True
+            self.status.set("Loading projects…" if startup else "Scanning…")
+            inc = self.bk_var.get()
 
             def prog(i, n):
                 self.root.after(0, lambda: (self.prog.configure(maximum=n, value=i),
                                             self.status.set(f"Reading projects {i}/{n}")))
 
             def work():
-                res = scan_projects(dirs, self.bk_var.get(), prog)
-                saves = collect_saves(dirs)
-                self.root.after(0, lambda: self.after_scan(*res, saves=saves))
+                try:
+                    saves = []
+                    res = scan_projects(dirs, inc, prog, saves=saves)
+                    self.root.after(0, lambda: self.after_scan(*res, saves=saves))
+                except Exception as e:                    # never leave the status stuck
+                    msg = f"Scan failed: {e}"
+                    self.root.after(0, lambda: (self.status.set(msg), setattr(self, "_scanning", False)))
             threading.Thread(target=work, daemon=True).start()
 
         def after_scan(self, projects, errors, cached=False, saves=None):
+            self._scanning = False
             self.projects = projects
             self.stats = usage_stats(projects)
-            self.saves = saves if saves is not None else collect_saves(self.cfg["projects_dirs"])
-            self.dash = compute_dashboard(projects, self.saves, self.stats) if projects else None
+            self.saves = saves or []
+            self.dash = compute_dashboard(projects, self.saves, self.stats, plugins=self.plugins) \
+                if projects else None
             self.draw_stats()
             self.usage = usage_by_id(self.stats, self.plugins) if self.plugins else {}
             self.fill_projects()
             self.fill_plugins()
             self.fill_keys()
-            msg = f"{len(projects)} projects" + (" (cached — Scan to refresh)" if cached else "")
+            msg = f"{len(projects)} projects"
             if errors:
                 msg += f" · {len(errors)} unreadable: " + ", ".join(os.path.basename(p) for p, _ in errors[:3])
             self.status.set(msg)
@@ -1869,6 +2016,9 @@ def run_gui():
                                 f"placements")
             self.save()
             self.usage = usage_by_id(self.stats, self.plugins) if self.stats else {}
+            if self.projects:                              # relabel stats with installed names
+                self.dash = compute_dashboard(self.projects, self.saves, self.stats, plugins=self.plugins)
+                self.draw_stats()
             self.fill_plugins()
             self.fill_keys()
 
@@ -2112,8 +2262,13 @@ def main(argv=None):
 
     if args.cmd == "stats":
         folders = args.folders or cfg["projects_dirs"]
-        projs, _ = scan_projects(folders)
-        d = compute_dashboard(projs, collect_saves(folders), usage_stats(projs))
+        saves = []
+        projs, _ = scan_projects(folders, saves=saves)
+        try:
+            plugins = load_installed(cfg["db"], cfg)
+        except OSError:
+            plugins = None
+        d = compute_dashboard(projs, saves, usage_stats(projs), plugins=plugins)
         with open(args.html, "w", encoding="utf-8") as f:
             f.write(dashboard_html(d))
         print(dashboard_summary(d))
