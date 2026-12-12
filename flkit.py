@@ -21,7 +21,7 @@ import threading
 from collections import defaultdict
 
 APP = "FL Studio Stats"
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 FROZEN = getattr(sys, "frozen", False)          # running as the packaged .exe
 HERE = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
 if FROZEN and os.name == "nt":
@@ -1395,6 +1395,11 @@ def run_gui():
             st.configure("Treeview", rowheight=int(self.px * 1.65))
             self.nb = ttk.Notebook(root)
             self.nb.pack(fill="both", expand=True, padx=6, pady=(6, 0))
+            # small link in the top-right corner, beside the tabs
+            gh = tk.Label(root, text="GitHub \u2197", fg="#1f6fd1", cursor="hand2",
+                          font=("Segoe UI", 8, "underline") if os.name == "nt" else ("TkDefaultFont", 8, "underline"))
+            gh.place(relx=1.0, x=-10, y=8, anchor="ne")
+            gh.bind("<Button-1>", lambda e: __import__("webbrowser").open("https://github.com/7coran/fl-studio-stats"))
             self.status = tk.StringVar(value="")
             ttk.Label(root, textvariable=self.status, anchor="w").pack(fill="x", padx=8, pady=3)
             self.saves, self.dash = [], None
