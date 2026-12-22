@@ -21,6 +21,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb fonts-dejavu-core
+      - run: pip install pillow
       - name: Tests (Windows)
         if: runner.os == 'Windows'
         run: python -m unittest discover -s tests -v
@@ -54,7 +55,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install pyinstaller
+      - run: pip install pyinstaller pillow
       - run: python flkit.py --help
       - run: pyinstaller --onefile --noconsole --name FL-Studio-Stats flkit.py
       - name: Check the exe starts
@@ -77,7 +78,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: sudo apt-get update && sudo apt-get install -y python3-tk tk-dev
-      - run: pip install pyinstaller
+      - run: pip install pyinstaller pillow
       - run: python flkit.py --help
       - run: pyinstaller --onefile --name FL-Studio-Stats flkit.py
       - run: ./dist/FL-Studio-Stats --help

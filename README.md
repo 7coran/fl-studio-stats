@@ -21,17 +21,19 @@ Free · offline · no account
 
 ## Stats
 
-![Hours, streaks, daily calendar, busiest hours, hours per month, top plugins and tempo](docs/stats-card.png)
+![Hours, streaks, daily calendar, busiest hours, hours per month, top plugins and tempo](docs/stats-card-1.3.png)
+
+Pick a year, or all time. Save it as a picture to share.
 
 ## One-key plugins
 
 Open FL's add-plugin menu and press a key. Here, **D** loads Parametric EQ 2.
 
-<img src="docs/fl-menu-1.2.png" width="784" alt="FL's add-plugin menu: 31 plugins on single keys, the rest sorted under category headings">
+<img src="docs/fl-menu-1.3.png" width="754" alt="FL's add-plugin menu: 31 plugins on single keys, the rest sorted under category headings">
 
 You pick the keys, or let the app fill them from your most-used plugins:
 
-![Plugin menus tab: keys on the left, name styles and a preview on the right](docs/plugin-menus-1.2.png)
+![Plugin menus tab: keys on the left, name styles and a preview on the right](docs/plugin-menus-1.3.png)
 
 <sub>Pictures use a made-up producer's projects. The FL menu is drawn from the app's output in FL's own layout.</sub>
 
@@ -54,7 +56,7 @@ You pick the keys, or let the app fill them from your most-used plugins:
 <details>
 <summary>Run from source</summary>
 
-Needs Python 3.8+ (Linux: `sudo apt install python3-tk`).
+Needs Python 3.8+ (Linux: `sudo apt install python3-tk`). Saving the card as a picture also needs `pip install pillow`.
 
 ```
 git clone https://github.com/7coran/fl-studio-stats

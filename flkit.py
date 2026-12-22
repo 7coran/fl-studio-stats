@@ -23,7 +23,7 @@ import threading
 from collections import defaultdict
 
 APP = "FL Studio Stats"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 FROZEN = getattr(sys, "frozen", False)          # running as the packaged .exe
 HERE = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
 if FROZEN and os.name == "nt":
@@ -43,10 +43,10 @@ assert len(set(KEY_ORDER)) == 31 and not set(KEY_ORDER) & set(RESERVED)
 
 CATEGORIES = {
     "Effects": ["Creative", "Delay", "Dynamics", "EQ & Filter", "Modulation", "Other FX",
-                "Reverb", "Saturation", "Stereo & Utility", "Vocal & Pitch", "Not Noise"],
-    "Generators": ["Drums", "MIDI & Utility", "Samplers & ROMplers", "Synths", "Not Noise"],
+                "Reverb", "Saturation", "Stereo & Utility", "Vocal & Pitch", "Tools"],
+    "Generators": ["Drums", "MIDI & Utility", "Samplers & ROMplers", "Synths", "Tools"],
 }
-SPECIAL = {"Not Noise"}              # shown after the normal folders ("›› ")
+SPECIAL = {"Tools", "Not Noise"}              # shown after the normal folders ("›› ")
 
 DEFAULTS = {
     "projects_dirs": [],
@@ -63,7 +63,7 @@ DEFAULTS = {
     "font": "Segoe UI",
     "px": 0,                         # 0 = from Windows DPI
     "vendor_subfolders": ["Antares", "FabFilter", "iZotope"],
-    "vendor_folders": {"Kilohearts": "kHz"},
+    "vendor_folders": {"Kilohearts": "Kilohearts"},
     "ignore": ["Fruity Wrapper"],
     "prefer_format": ["VST3", "CLAP", "VST"],
 }
@@ -510,8 +510,9 @@ def collect_saves(folders):
     return [(p, mt) for p, mt, _sz in walk_flps(folders)]
 
 
-def compute_dashboard(projects, saves, stats, today=None, plugins=None):
-    """`plugins` (optional, from load_installed): label plugins with their installed names."""
+def compute_dashboard(projects, saves, stats, today=None, plugins=None, year=None):
+    """`plugins` (optional, from load_installed): label plugins with their installed names.
+    `year`: only what happened in that year (projects = those saved in it)."""
     today = today or dt.date.today()
     by_key = {}
     for pr in projects:
@@ -530,14 +531,28 @@ def compute_dashboard(projects, saves, stats, today=None, plugins=None):
         if key in by_key:
             events[by_key[key]].append(mt)
     # spread each project's FL-measured time over the days it was saved on
-    daily, own = defaultdict(float), own_hours(projects)
+    daily, own, active = defaultdict(float), own_hours(projects), defaultdict(set)
     for pr in projects:
         h = own[pr["path"]]
         ev = events.get(pr["path"]) or [dt.datetime.fromisoformat(pr["saved"]).timestamp()]
         for t in ev:
-            daily[dt.date.fromtimestamp(t)] += h / len(ev)
+            day = dt.date.fromtimestamp(t)
+            daily[day] += h / len(ev)
+            active[day.year].add(pr["path"])
     if not times:                                  # no save history found: use each project's last save
         times = [dt.datetime.fromisoformat(pr["saved"]).timestamp() for pr in projects]
+    years = sorted(set(active) | {dt.date.fromtimestamp(t).year for t in times}, reverse=True)
+    days = sorted({dt.date.fromtimestamp(t) for t in times})
+    cur = 0
+    if days and (today - days[-1]).days <= 1:
+        dset, d = set(days), days[-1]
+        while d in dset:
+            cur, d = cur + 1, d - dt.timedelta(days=1)
+    if year:                                       # (the current streak above may have begun last year)
+        projects = [pr for pr in projects if pr["path"] in active[year]]
+        stats = usage_stats(projects)
+        daily = {d: h for d, h in daily.items() if d.year == year}
+        times = [t for t in times if dt.date.fromtimestamp(t).year == year]
     heat = [[0] * 24 for _ in range(7)]
     for t in times:
         x = dt.datetime.fromtimestamp(t)
@@ -548,11 +563,6 @@ def compute_dashboard(projects, saves, stats, today=None, plugins=None):
     for d in days:
         run = run + 1 if prev and (d - prev).days == 1 else 1
         longest, prev = max(longest, run), d
-    cur = 0
-    if days and (today - days[-1]).days <= 1:
-        dset, d = set(days), days[-1]
-        while d in dset:
-            cur, d = cur + 1, d - dt.timedelta(days=1)
     sessions, last = [], None
     for t in sorted(times):
         if last is None or t - last > 45 * 60:
@@ -574,10 +584,11 @@ def compute_dashboard(projects, saves, stats, today=None, plugins=None):
     fx, inst = (sorted(((n, len(v)) for n, v in used[r].items()), key=lambda t: (-t[1], t[0].lower()))
                 for r in ("fx", "inst"))
     wd, hr = max(((w, h) for w in range(7) for h in range(24)), key=lambda t: heat[t[0]][t[1]], default=(0, 0))
-    total = sum(own.values())
+    total = sum(daily.values()) if year else sum(own.values())
     longest_proj = max(projects, key=lambda p: p["spent_h"] or 0, default=None)
     return {
-        "today": today, "daily": dict(daily), "heat": heat, "monthly": dict(monthly), "tempos": tempos,
+        "year": year, "years": years, "today": today, "daily": dict(daily),
+        "heat": heat, "monthly": dict(monthly), "tempos": tempos,
         "fx": fx, "inst": inst, "total": total, "projects": len(projects), "active_days": len(days),
         "longest_streak": longest, "current_streak": cur, "sessions": len(sessions),
         "avg_session": (sum(b - a for a, b in sessions) / len(sessions) / 3600 + 0.25) if sessions else 0,
@@ -606,7 +617,8 @@ def dashboard_shapes(d, W=1180):
     y = P
     tiles = [(fmt_hours(d["total"]), "hours in FL"), (str(d["projects"]), "projects"),
              (str(d["active_days"]), "active days"), (f"{d['longest_streak']} d", "longest streak"),
-             (f"{d['current_streak']} d", "current streak"), (str(d["sessions"]), "sessions"),
+             (f"{d['current_streak']} d", "current streak") if not d["year"] or d["year"] == d["today"].year
+             else (str(d["saves"]), "saves"), (str(d["sessions"]), "sessions"),
              (fmt_hours(d["avg_session"]), "avg session"), (d["busiest"], "busiest hour")]
     gap = 10
     tw = (W - 2 * P - gap * (len(tiles) - 1)) / len(tiles)
@@ -618,18 +630,20 @@ def dashboard_shapes(d, W=1180):
     y += 64 + 28
 
     # calendar: last 53 weeks, daily hours
-    text(P, y, "Hours per day — last 12 months", 13, C["ink"], b=True)
+    yr = d["year"]
+    text(P, y, f"Hours per day — {yr or 'last 12 months'}", 13, C["ink"], b=True)
     y += 18
-    end = d["today"]
-    start = end - dt.timedelta(days=end.weekday() + 52 * 7)
-    cell = min(16.0, (W - 2 * P - 34) / 53 - 3)
+    end = min(d["today"], dt.date(yr, 12, 31)) if yr else d["today"]
+    first = dt.date(yr, 1, 1) if yr else None
+    start = first - dt.timedelta(days=first.weekday()) if yr else end - dt.timedelta(days=end.weekday() + 52 * 7)
+    cell = min(16.0, (W - 2 * P - 34) / 54 - 3)      # a year can touch 54 weeks
     cuts = [0.01, 0.5, 1, 2, 4]
     gx = P + 34
     for i, lab in enumerate(["Mon", "", "Wed", "", "Fri", "", "Sun"]):
         if lab:
             text(P, y + 16 + i * (cell + 3) + cell / 2, lab, 10)
     last_m = None
-    day = start
+    day = first or start
     while day <= end:
         wk = (day - start).days // 7
         x = gx + wk * (cell + 3)
@@ -642,11 +656,11 @@ def dashboard_shapes(d, W=1180):
              f"{day:%a %d %b %Y} · {fmt_hours(h)}")
         day += dt.timedelta(days=1)
     ly = y + 16 + 7 * (cell + 3) + 6
-    lx = W - P - 5 * (cell + 3) - 70
+    lx = W - P - 6 * (cell + 3) - 32
     text(lx - 4, ly + cell / 2, "Less", 10, a="e")
-    for i, c in enumerate([C["empty"]] + C["ramp"][1:]):
+    for i, c in enumerate([C["empty"]] + C["ramp"]):
         rect(lx + i * (cell + 3), ly, cell, cell, c)
-    text(lx + 5 * (cell + 3) + 4, ly + cell / 2, "More", 10)
+    text(lx + 6 * (cell + 3) + 2, ly + cell / 2, "More", 10)
     y = ly + cell + 26
 
     # day x hour heatmap  |  hours per month
@@ -667,7 +681,7 @@ def dashboard_shapes(d, W=1180):
     for h in (0, 6, 12, 18, 23):
         text(hx + h * (cw + 2) + cw / 2, y + 7 * 20 + 8, f"{h:02d}", 10, a="center")
     months = []
-    m = (end.year, end.month)
+    m = (yr, 12) if yr else (end.year, end.month)
     for _ in range(12):
         months.insert(0, m)
         m = (m[0] - 1, 12) if m[1] == 1 else (m[0], m[1] - 1)
@@ -676,7 +690,7 @@ def dashboard_shapes(d, W=1180):
     bx, bh = P + half + 30, 7 * 20 - 4
     bw = half / 12 - 6
     for i, (k, v) in enumerate(zip(months, vals)):
-        h = max(2, bh * v / vm) if v else 0
+        h = max(2, (bh - 12) * v / vm) if v else 0      # 12: room for the label
         x = bx + i * (bw + 6)
         rect(x, y + bh - h, bw, h, C["ramp"][3], f"{dt.date(k[0], k[1], 1):%b %Y} · {fmt_hours(v)}")
         text(x + bw / 2, y + bh + 12, dt.date(k[0], k[1], 1).strftime("%b"), 10, a="center")
@@ -709,10 +723,10 @@ def dashboard_shapes(d, W=1180):
     vm = max(counts) or 1
     bh, bw = n * 20 - 20, col / len(bins) - 3
     for i, (b, c) in enumerate(zip(bins, counts)):
-        h = bh * c / vm if c else 0
+        h = (bh - 12) * c / vm if c else 0
         x = x0 + i * (bw + 3)
         rect(x, y + 20 + bh - h, bw, h, C["ramp"][3], f"{b}–{b + 9} BPM · {c} projects")
-        if c == vm:
+        if c and c == vm:
             text(x + bw / 2, y + 20 + bh - h - 8, f"{b}–{b + 9}", 10, C["ink"], a="center")
         if b % 40 == 0:
             text(x, y + 20 + bh + 12, str(b), 10)
@@ -744,10 +758,57 @@ def dashboard_html(d, W=1180):
             + "".join(parts) + "</svg></body></html>")
 
 
+def dashboard_png(d, path, W=1180, scale=2):
+    """The stats card as a picture. Needs Pillow (built into the downloads)."""
+    from PIL import Image, ImageDraw, ImageFont
+    shapes, H = dashboard_shapes(d, W)
+    im = Image.new("RGB", (W * scale, int(H) * scale), DASH["bg"])
+    dr, k = ImageDraw.Draw(im), scale
+    regular = ["segoeui.ttf", "Inter-Regular.ttf", "NotoSans-Regular.ttf", "DejaVuSans.ttf", "LiberationSans-Regular.ttf",
+               "arial.ttf"]
+    bold = ["seguisb.ttf", "Inter-SemiBold.ttf", "NotoSans-Bold.ttf", "DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf",
+            "arialbd.ttf"]
+    other = ["msgothic.ttc", "malgun.ttf", "msjh.ttc", "msyh.ttc", "NotoSansCJK-Regular.ttc"]        # other scripts
+    files = {b: [f for f in map(find_font, (bold if b else regular) + other) if f] for b in (False, True)}
+    cover, fonts = {}, {}
+
+    def font(st, px, b):
+        pick = None
+        for f in files[b]:
+            if f not in cover:
+                try:
+                    cover[f] = TTF(f)
+                except Exception:
+                    cover[f] = None
+            if cover[f] and all(cover[f].width(c) is not None for c in st):
+                pick = f
+                break
+        pick = pick or next((f for f in files[b] if cover.get(f)), None)
+        if (pick, px) not in fonts:
+            fonts[(pick, px)] = ImageFont.truetype(pick, px * k) if pick else ImageFont.load_default()
+        return fonts[(pick, px)]
+    for s in shapes:
+        if s[0] == "rect":
+            _, x, y, w, h, fill, _tip = s
+            if w > 0 and h > 0:
+                box = [round(x * k), round(y * k), round((x + w) * k) - 1, round((y + h) * k) - 1]
+                if min(w, h) > 6:
+                    dr.rounded_rectangle(box, 2 * k, fill=fill)
+                else:
+                    dr.rectangle([box[0], box[1], max(box[2], box[0]), max(box[3], box[1])], fill=fill)
+        else:
+            _, x, y, st, px, c, a, b = s
+            # baseline from the size, so every text on a row sits level whatever its letters
+            dr.text((x * k, (y + px * 0.35) * k), str(st), font=font(str(st), px, b), fill=c,
+                    anchor={"w": "ls", "e": "rs", "center": "ms"}[a])
+    im.save(path)
+
+
 def dashboard_summary(d):
+    when = f" in {d['year']}" if d["year"] else ""
     fx = ", ".join(n.replace("Fruity ", "") for n, _ in d["fx"][:3])
     ins = ", ".join(n for n, _ in d["inst"][:3])
-    return (f"{fmt_hours(d['total'])} hours in FL Studio across {d['projects']} projects · {d['active_days']} active "
+    return (f"{fmt_hours(d['total'])} hours in FL Studio{when} across {d['projects']} projects · {d['active_days']} active "
             f"days · longest streak {d['longest_streak']} days · busiest {d['busiest']} · top FX: {fx} · "
             f"top instruments: {ins}  ({APP}: github.com/7coran/fl-studio-stats)")
 
@@ -919,7 +980,7 @@ def vendor_of(p):
 
 RULES = {
     "Effects": [
-        ("Not Noise", r"notebook|big clock|razer|zgame|video"),
+        ("Tools", r"notebook|big clock|razer|zgame|video"),
         ("Vocal & Pitch", r"auto-?tune|avox|harmony engine|mic mod|vocal|melodyne|newtone|pitch|tuner|"
                           r"vocod|humanoid|\brx\b|dxrevive|de-?ess|pro-ds|soundsoap|vovious"),
         ("Reverb", r"verb|plate|room|convolver|raum|supermassive|shimmer|spaces|domain|pro-r"),
@@ -937,13 +998,37 @@ RULES = {
                      r"locd|anina|digitalis|cramit|serum 2 fx|fx strip|mobile rack|glitch|stutter"),
     ],
     "Generators": [
-        ("Not Noise", r"dance|video"),
+        ("Tools", r"dance|video"),
         ("Drums", r"drum|kick|fpc|beat"),
         ("Samplers & ROMplers", r"sampl|slice|directwave|kontakt|soundfont|splice|symphony|orchestra|"
                                 r"flex|keys|piano|guitar"),
         ("MIDI & Utility", r"\bvfx\b|controller|midi|patcher|dashboard|rewire|vsti"),
     ],
 }
+# Well-known plugins whose names don't say what they do. Whole words, checked before RULES.
+KNOWN = {k: [(cat, re.compile(r"(?<![a-z0-9])(?:" + pat + r")(?![a-z])", re.I)) for cat, pat in v] for k, v in {
+    "Effects": [
+        ("Vocal & Pitch", r"(?:little )?alterboy|metatune|waves tune|nectar|vocalsynth|auto-?key|revoice|clarity vx|"
+                          r"r-?vox|manipulator|sibilance"),
+        ("Stereo & Utility", r"vfx|panman|s1|span|msed|youlean|insight|decoda|metric ab|levels|wider|center|mute|spreader|"
+                             r"bx_solo|scope|trackspacer"),
+        ("Creative", r"portal|effectrix|looperator|infiltrator|movement|halftime|crystallizer|turnado|transit|fracture|"
+                     r"scratcher|newtime|transporter|effector|lsd|prism|reaktor|lair|thermal|rift"),
+        ("Saturation", r"decapitator|rc-?20|devil-?loc|radiator|camelcrusher|trash|black box|hg-2|spectre|krush|j37|"
+                       r"decimort|redoptor|culture vulture|vinyl|tape|ivgi|inflator|kelvin"),
+        ("Reverb", r"blackhole|crystalline|altiverb|seventh heaven|lx480|adaptiverb|teufelsberg"),
+        ("Delay", r"echoboy|primal tap|h-delay|dubstation|colour copy|cocoa delay"),
+        ("Dynamics", r"ihny|cla-?\d+a?|la-?[23]a|1176|glue|l[123]|ultramaximizer|kickstart|elevate|distressor|arouser|"
+                     r"shadow hills|unisum|dbx|smasher|spiff|soft limit"),
+        ("EQ & Filter", r"pultec|fresh air|gullfoss|kirchhoff|nova|maag|q10|teote|filterfreak|claro|curves|bass boost|"
+                        r"fast lp"),
+        ("Modulation", r"microshift|ubermod|valhallaubermod|phase ?mistress|tremolator|dimension|leslie|roto|cyclone"),
+    ],
+    "Generators": [
+        ("Drums", r"battery|superior|ezdrummer|bfd\d*|xo|sitala|punchbox|breaktweaker|geist\d*|maschine|ssd\d*"),
+        ("Samplers & ROMplers", r"labs|spitfire|keyscape|trilian|nexus|xpand|halion|arcade|decent sampler|swam|noire|"
+                                r"ample|purity|stage-73|una corda"),
+    ]}.items()}
 NFO_CATS = [("Reverb", "Reverb"), ("Delay", "Delay"), ("Dynamics", "Dynamics"), ("EQ", "EQ & Filter"),
             ("Filter", "EQ & Filter"), ("Distortion", "Saturation"), ("Modulation", "Modulation"),
             ("Pitch", "Vocal & Pitch"), ("Restoration", "Vocal & Pitch"), ("Spatial", "Stereo & Utility"),
@@ -959,6 +1044,16 @@ def category_of(p, cfg):
         return vf[v]
     if p.folder:
         return p.folder
+    cat = auto_category(p)
+    if cat == "Tools" and "Not Noise" in cfg.get("folders", {}).values():
+        return "Not Noise"                          # menus made when that folder had this name
+    return cat
+
+
+def auto_category(p):
+    for cat, pat in KNOWN[p.kind]:
+        if pat.search(p.name):
+            return cat
     low = p.name.lower()
     for cat, pat in RULES[p.kind]:
         if re.search(pat, low):
@@ -1518,7 +1613,9 @@ def import_layout(db, cfg, plugins):
             if km and km.group(1) not in RESERVED:
                 keys[kind][km.group(1)] = pid
         elif segs[0] not in STOCK_FOLDERS:                 # FL's own folders: sort those by type instead
-            cat = clean_segment(segs[0])
+            cat, v = clean_segment(segs[0]), vendor_of(plugins[pid])
+            if v in cfg.get("vendor_folders", {}) and len(segs) > 1 and clean_segment(segs[1]) == cat:
+                cfg["vendor_folders"][v] = cat             # that maker's folder, under the name it has now
             if cat not in cfg.get("vendor_folders", {}).values():
                 cfg["folders"][pid] = cat
                 got["folders"] += 1
@@ -1770,8 +1867,13 @@ def run_gui():
             bar = ttk.Frame(f)
             bar.pack(fill="x", pady=(0, 4))
             ttk.Button(bar, text="Scan projects", command=self.scan).pack(side="left")
-            ttk.Button(bar, text="Save stats card (HTML)…", command=self.save_card).pack(side="left", padx=4)
+            ttk.Button(bar, text="Save stats card…", command=self.save_card).pack(side="left", padx=4)
             ttk.Button(bar, text="Copy summary", command=self.copy_summary).pack(side="left")
+            ttk.Label(bar, text="Show").pack(side="left", padx=(14, 4))
+            self.year = tk.StringVar(value="All time")
+            self.year_box = ttk.Combobox(bar, textvariable=self.year, values=["All time"], width=9, state="readonly")
+            self.year_box.pack(side="left")
+            self.year_box.bind("<<ComboboxSelected>>", lambda e: (self.make_dash(), self.draw_stats()))
             ttk.Label(bar, text="Hover for values · calculated on this PC, nothing uploaded",
                       foreground="#777").pack(side="right")
             fr = ttk.Frame(f)
@@ -1788,6 +1890,17 @@ def run_gui():
             self.cv.bind("<Button-4>", lambda e: self.cv.yview_scroll(-1, "units"))      # Linux wheel
             self.cv.bind("<Button-5>", lambda e: self.cv.yview_scroll(1, "units"))
             self.tips = {}
+
+        def make_dash(self):
+            """Stats for the chosen year (or all time)."""
+            y = int(self.year.get()) if self.year.get().isdigit() else None
+            self.dash = compute_dashboard(self.projects, self.saves, self.stats, plugins=self.plugins, year=y) \
+                if self.projects else None
+            years = [str(v) for v in self.dash["years"]] if self.dash else []
+            self.year_box["values"] = ["All time"] + years
+            if y and str(y) not in years:                  # e.g. another projects folder was scanned
+                self.year.set("All time")
+                self.make_dash()
 
         def on_stats_resize(self, e):
             if e.width == getattr(self, "_stats_w", None):
@@ -1842,12 +1955,28 @@ def run_gui():
         def save_card(self):
             if not self.dash:
                 return
-            path = filedialog.asksaveasfilename(defaultextension=".html", initialfile="my_fl_stats.html")
-            if path:
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(dashboard_html(self.dash))
-                self.status.set(f"Saved {path}")
-                open_path(path)
+            types = [("Web page", "*.html")]
+            try:
+                import PIL
+                types.insert(0, ("Picture", "*.png"))
+            except ImportError:                            # running from source without Pillow
+                pass
+            ext = types[0][1][1:]
+            path = filedialog.asksaveasfilename(defaultextension=ext, filetypes=types, initialfile="my_fl_stats" +
+                                                (f"_{self.dash['year']}" if self.dash["year"] else "") + ext)
+            if not path:
+                return
+            try:
+                if ext == ".png" and not path.lower().endswith((".html", ".htm")):
+                    dashboard_png(self.dash, path)
+                else:
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(dashboard_html(self.dash))
+            except (OSError, ValueError) as e:       # ValueError: a picture type Pillow doesn't know
+                messagebox.showerror(APP, f"Couldn't save the card: {e}")
+                return
+            self.status.set(f"Saved {path}")
+            open_path(path)
 
         def copy_summary(self):
             if self.dash:
@@ -1926,8 +2055,7 @@ def run_gui():
             self.projects = projects
             self.stats = usage_stats(projects)
             self.saves = saves or []
-            self.dash = compute_dashboard(projects, self.saves, self.stats, plugins=self.plugins) \
-                if projects else None
+            self.make_dash()
             self.draw_stats()
             self.usage = usage_by_id(self.stats, self.plugins) if self.plugins else {}
             self.fill_projects()
@@ -2209,7 +2337,7 @@ def run_gui():
             self.save()
             self.usage = usage_by_id(self.stats, self.plugins) if self.stats else {}
             if self.projects:                              # relabel stats with installed names
-                self.dash = compute_dashboard(self.projects, self.saves, self.stats, plugins=self.plugins)
+                self.make_dash()
                 self.draw_stats()
             self.fill_plugins()
             self.fill_keys()
@@ -2450,6 +2578,8 @@ def main(argv=None):
     sc = sub.add_parser("stats", help="dashboard: summary + HTML stats card")
     sc.add_argument("folders", nargs="*")
     sc.add_argument("--html", default="my_fl_stats.html")
+    sc.add_argument("--png", help="also save the card as a picture (needs Pillow)")
+    sc.add_argument("--year", type=int)
     sub.add_parser("import", help="read current FL menus into the config")
     p = sub.add_parser("preview", help="print the menus that apply would write")
     p.add_argument("--kind", choices=KINDS, default="Effects")
@@ -2490,15 +2620,25 @@ def main(argv=None):
         folders = args.folders or cfg["projects_dirs"]
         saves = []
         projs, _ = scan_projects(folders, saves=saves)
+        if not projs:
+            print("No projects found in " + ", ".join(folders), file=sys.stderr)
+            return 1
         try:
             plugins = load_installed(cfg["db"], cfg)
         except OSError:
             plugins = None
-        d = compute_dashboard(projs, saves, usage_stats(projs), plugins=plugins)
+        d = compute_dashboard(projs, saves, usage_stats(projs), plugins=plugins, year=args.year)
         with open(args.html, "w", encoding="utf-8") as f:
             f.write(dashboard_html(d))
         print(dashboard_summary(d))
         print("Wrote", args.html)
+        if args.png:
+            try:
+                dashboard_png(d, args.png)
+            except ImportError:
+                print("--png needs Pillow: pip install pillow", file=sys.stderr)
+                return 1
+            print("Wrote", args.png)
         return 0
 
     plugins = load_installed(cfg["db"], cfg)
