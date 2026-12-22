@@ -1,6 +1,7 @@
 """Tests for flkit.py. Standard library only:  python -m unittest discover -s tests"""
 import datetime as dt
 import os
+import re
 import shutil
 import struct
 import sys
@@ -283,8 +284,8 @@ class TestPlugins(unittest.TestCase):
     def test_folders(self):
         plans = self.plan(keys={"Effects": {}, "Generators": {}})
         eff = plans["Effects"].menus
-        self.assertIn(("›› kHz",), eff)                         # Kilohearts get their own folder
-        self.assertIn(("›› Not Noise",), eff)
+        self.assertIn(("›› Kilohearts",), eff)                         # Kilohearts get their own folder
+        self.assertIn(("›› Tools",), eff)
         vendor_dirs = {d[1].split()[-1] for d in eff if len(d) == 2}
         self.assertTrue({"FabFilter", "Antares", "iZotope"} <= vendor_dirs, vendor_dirs)
         names = {s for _d, s, _p in plans["Effects"].files}
@@ -295,7 +296,7 @@ class TestPlugins(unittest.TestCase):
         if not m.ok:
             self.skipTest("no font files on this machine")
         plan = F.build_plan(dict(self.cfg, font="DejaVu Sans"), self.plugins, "Effects", m)
-        names = {F.safe(p.name) for p in self.plugins.values()} | {"FabFilter", "Antares", "iZotope", "kHz"}
+        names = {F.safe(p.name) for p in self.plugins.values()} | {"FabFilter", "Antares", "iZotope", "Kilohearts"}
         widths = []
         for d, rows in plan.menus.items():
             for lab, _isf in rows:
@@ -485,11 +486,64 @@ class TestCounting(unittest.TestCase):
         names = ["Auto-Tune EFX", "Auto-Tune EFX+", "\u0414\u0438\u043b\u0435\u0439", "\u30b3\u30fc\u30e9\u30b9"]
         self.assertEqual(len({F.norm(n) for n in names}), 4)
 
+    def test_one_year(self):
+        projs = [dict(self.pr("/p/a.flp", 4, "1", [("OTT", "", "Effect")]), saved="2025-03-01T20:00"),
+                 dict(self.pr("/p/b.flp", 2, "2", [("Maximus", "", "Effect")]), saved="2026-02-01T20:00")]
+        ts = lambda *a: dt.datetime(*a).timestamp()  # noqa: E731
+        saves = [("/p/a.flp", ts(2025, 3, 1, 20)), ("/p/Backup/a (overwritten at 1h).flp", ts(2024, 12, 31, 20)),
+                 ("/p/b.flp", ts(2026, 2, 1, 20))]
+        st, today = F.usage_stats(projs), dt.date(2026, 2, 2)
+        whole = F.compute_dashboard(projs, saves, st, today=today)
+        self.assertEqual(whole["years"], [2026, 2025, 2024])
+        by = {y: F.compute_dashboard(projs, saves, st, today=today, year=y) for y in whole["years"]}
+        self.assertEqual([by[y]["total"] for y in (2024, 2025, 2026)], [2, 2, 2])
+        self.assertEqual([by[y]["projects"] for y in (2024, 2025, 2026)], [1, 1, 1])
+        self.assertEqual(by[2026]["fx"], [("Maximus", 1)])
+        self.assertEqual(sum(d["total"] for d in by.values()), whole["total"])
+        for y, d in by.items():                                        # draws, inside its width, for every year
+            shapes, _h = F.dashboard_shapes(d)
+            self.assertLessEqual(max(s[1] + s[3] for s in shapes if s[0] == "rect"), 1180)
+            ET.fromstring(re.search(r"<svg.*</svg>", F.dashboard_html(d), re.S).group())
+        nye = [("/p/b.flp", ts(2025, 12, 31, 20)), ("/p/b.flp", ts(2026, 1, 1, 20))]     # a streak over New Year
+        d = F.compute_dashboard(projs, nye, st, today=dt.date(2026, 1, 1), year=2026)
+        self.assertEqual((d["current_streak"], d["longest_streak"]), (2, 1))
+        empty = F.compute_dashboard(projs, saves, st, today=today, year=2019)
+        F.dashboard_html(empty)
+
+    def test_png_card(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("needs Pillow")
+        projs = [self.pr("/a", 1, "1", [("\u30b3\u30fc\u30e9\u30b9", "", "Effect")])]
+        out = os.path.join(TMP, "card.png")
+        F.dashboard_png(F.compute_dashboard(projs, [], F.usage_stats(projs), today=dt.date(2026, 6, 2)), out)
+        with Image.open(out) as im:
+            self.assertEqual(im.size[0], 2360)
+            self.assertGreater(len(im.getcolors(1 << 24)), 20)
+
+    def test_known_plugins(self):
+        want = {"Effects": {"Decapitator": "Saturation", "RC-20 Retro Color": "Saturation", "Little AlterBoy": "Vocal & Pitch",
+                            "EchoBoy": "Delay", "MicroShift": "Modulation", "FabFilter Micro": "EQ & Filter", "CLA-76": "Dynamics",
+                            "Portal": "Creative", "SPAN": "Stereo & Utility", "VFX Sequencer": "Stereo & Utility",
+                            "Fruity Parametric EQ 2": "EQ & Filter", "Fruity Big Clock": "Tools", "Something Else": "Other FX"},
+                "Generators": {"Battery 4": "Drums", "LABS": "Samplers & ROMplers", "Vital": "Synths", "Nexus": "Samplers & ROMplers"}}
+        for kind, names in want.items():
+            for name, cat in names.items():
+                p = F.Plugin()
+                p.kind, p.name, p.id = kind, name, name
+                self.assertEqual(F.category_of(p, F.DEFAULTS), cat, name)
+
+    def test_old_folder_names_are_kept(self):
+        x = F.Plugin()
+        x.kind, x.name, x.id = "Effects", "Razer Chroma", "r"
+        self.assertEqual(F.category_of(x, dict(F.DEFAULTS, folders={"n": "Not Noise"})), "Not Noise")
+
     def test_moving_a_kilohearts_plugin(self):
         x = F.Plugin()
         x.kind, x.name, x.vendor, x.id = "Effects", "kHs Gain", "Kilohearts", "g"
         cfg = dict(F.DEFAULTS, folders={})
-        self.assertEqual(F.folder_path(x, cfg), ("kHz", "kHz"))
+        self.assertEqual(F.folder_path(x, cfg), ("Kilohearts", "Kilohearts"))
         self.assertEqual(F.folder_path(x, dict(cfg, folders={"g": "Dynamics"})), ("Dynamics",))
 
 

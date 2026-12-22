@@ -19,11 +19,13 @@ jobs:
         continue-on-error: true
       - run: python demo/shots.py
         env: {PYTHONIOENCODING: utf-8}
+      - run: pip install pyinstaller
+      - run: pyinstaller --onefile --noconsole --name FL-Studio-Stats flkit.py
       - shell: pwsh
         run: |
-          $h = [int][double]([regex]::Match((Get-Content C:\demo\card.html -Raw), 'viewBox="0 0 1180 ([0-9.]+)"').Groups[1].Value)
-          (Get-Content C:\demo\card.html -Raw).Replace('margin:24px auto','margin:0 auto') | Set-Content C:\demo\card2.html -Encoding utf8
-          Start-Process "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" -Wait -ArgumentList "--headless=new","--disable-gpu","--hide-scrollbars","--force-device-scale-factor=2","--window-size=1180,$h","--screenshot=C:\demo\card.png","file:///C:/demo/card2.html"
+          $P = "C:\Users\Producer\Documents\Image-Line\FL Studio\Projects"
+          $p1 = Start-Process dist\FL-Studio-Stats.exe -ArgumentList "stats","`"$P`"","--html","C:\demo\exe.html","--png","C:\demo\exe_card.png","--year","2026" -PassThru -Wait
+          Write-Output "card from exe: exit $($p1.ExitCode), $((Get-Item C:\demo\exe_card.png).Length) bytes, exe $((Get-Item dist\FL-Studio-Stats.exe).Length)"
       - run: |
           python -c "import base64,glob,os,textwrap`nfor f in glob.glob(r'C:\demo\*.png')+[r'C:\demo\menus.json']:`n  if f.endswith('png'):`n    from PIL import Image; im=Image.open(f).convert('RGB').quantize(256,dither=Image.Dither.NONE); im.save(f,optimize=True)`n  print('@@FILE',os.path.basename(f)); print('\n'.join(textwrap.wrap(base64.b64encode(open(f,'rb').read()).decode(),4000))); print('@@END')"
         shell: pwsh

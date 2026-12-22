@@ -79,3 +79,5 @@ json.dump(out, open(DATA + r"\menus.json", "w", encoding="ascii"))
 d = F.compute_dashboard(projs, saves, st, plugins=plugins)
 open(DATA + r"\card.html", "w", encoding="utf-8").write(F.dashboard_html(d))
 print(F.dashboard_summary(d), len(errs), "errors", {k: len(v) for k, v in cfg["keys"].items()})
+
+F.dashboard_png(d, DATA + r"\card.png")
