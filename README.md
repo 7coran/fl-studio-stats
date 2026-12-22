@@ -16,7 +16,7 @@ Free · offline · no account
 
 </div>
 
-![Stats tab: hours in FL, daily calendar, when you produce, hours per month, top plugins, tempo (sample data)](docs/stats.png)
+![Stats tab: hours in FL, daily calendar, when you produce, hours per month, top plugins, tempo (sample data)](docs/stats-sample.png)
 
 ## What it does
 
@@ -28,7 +28,7 @@ Free · offline · no account
 
 Open FL's add-plugin menu and press a key: **D** loads Parametric EQ 2, **W** loads Limiter. C, S, T, M and P stay free for FL. Names line up in one column.
 
-<img src="docs/menu.png" width="560" alt="FL's add-plugin menu after Apply: hotkeyed plugins at the top, everything else in folders (sample data)">
+<img src="docs/menu-sample.png" width="560" alt="FL's add-plugin menu after Apply: hotkeyed plugins at the top, everything else in folders (sample data)">
 
 ## Get started
 
