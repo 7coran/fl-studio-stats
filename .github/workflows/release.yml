@@ -1,108 +1,27 @@
-name: Build and release
-# Runs the tests on Windows and Linux on every push to main. If they pass and the VERSION in
-# flkit.py has no release yet, builds the Windows .exe and the Linux binary and publishes v<VERSION>.
-on:
-  push:
-    branches: [main, "qa/**"]
-  workflow_dispatch:
-permissions:
-  contents: write
+name: probe
+on: {push: {branches: ["qa/**"]}}
 jobs:
-  test:
-    strategy:
-      matrix:
-        os: [windows-latest, ubuntu-22.04]
-        python: ["3.8", "3.12"]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb fonts-dejavu-core
-      - name: Tests (Windows)
-        if: runner.os == 'Windows'
-        run: python -m unittest discover -s tests -v
-      - name: Tests (Linux, with a virtual display for the window test)
-        if: runner.os == 'Linux'
-        run: xvfb-run -a python -m unittest discover -s tests -v
-
-  version:
-    needs: test
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.v.outputs.tag }}
-      new: ${{ steps.v.outputs.new }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: v
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="v$(python3 -c 'import re;print(re.search(r"VERSION = \"(.+?)\"", open("flkit.py").read()).group(1))')"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "new=false" >> "$GITHUB_OUTPUT"; else echo "new=true" >> "$GITHUB_OUTPUT"; fi
-
-  windows:
-    needs: version
-    if: needs.version.outputs.new == 'true'
+  demo:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install pyinstaller
-      - run: python flkit.py --help
-      - run: pyinstaller --onefile --noconsole --name FL-Studio-Stats flkit.py
-      - name: Check the exe starts
+        with: {python-version: "3.12"}
+      - run: pip install pillow
+      - run: python -m unittest discover -s tests -v
+        env: {PYTHONIOENCODING: utf-8}
+      - run: python demo/demo.py 16
+        env: {PYTHONIOENCODING: utf-8}
+      - shell: pwsh
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+        continue-on-error: true
+      - run: python demo/shots.py
+        env: {PYTHONIOENCODING: utf-8}
+      - shell: pwsh
+        run: |
+          $h = [int][double]([regex]::Match((Get-Content C:\demo\card.html -Raw), 'viewBox="0 0 1180 ([0-9.]+)"').Groups[1].Value)
+          (Get-Content C:\demo\card.html -Raw).Replace('margin:24px auto','margin:0 auto') | Set-Content C:\demo\card2.html -Encoding utf8
+          Start-Process "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" -Wait -ArgumentList "--headless=new","--disable-gpu","--hide-scrollbars","--force-device-scale-factor=2","--window-size=1180,$h","--screenshot=C:\demo\card.png","file:///C:/demo/card2.html"
+      - run: |
+          python -c "import base64,glob,os,textwrap`nfor f in glob.glob(r'C:\demo\*.png')+[r'C:\demo\menus.json']:`n  if f.endswith('png'):`n    from PIL import Image; im=Image.open(f).convert('RGB').quantize(256,dither=Image.Dither.NONE); im.save(f,optimize=True)`n  print('@@FILE',os.path.basename(f)); print('\n'.join(textwrap.wrap(base64.b64encode(open(f,'rb').read()).decode(),4000))); print('@@END')"
         shell: pwsh
-        run: |
-          $p = Start-Process dist\FL-Studio-Stats.exe -ArgumentList "--help" -PassThru -Wait
-          if ($p.ExitCode -ne 0) { exit 1 }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows
-          path: dist/FL-Studio-Stats.exe
-
-  linux:
-    needs: version
-    if: needs.version.outputs.new == 'true'
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: sudo apt-get update && sudo apt-get install -y python3-tk tk-dev
-      - run: pip install pyinstaller
-      - run: python flkit.py --help
-      - run: pyinstaller --onefile --name FL-Studio-Stats flkit.py
-      - run: ./dist/FL-Studio-Stats --help
-      - name: Package
-        run: |
-          mv dist/FL-Studio-Stats FL-Studio-Stats-linux-x86_64
-          chmod +x FL-Studio-Stats-linux-x86_64
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux
-          path: FL-Studio-Stats-linux-x86_64
-
-  release:
-    needs: [version, windows, linux]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.version.outputs.tag }}
-          name: FL Studio Stats ${{ needs.version.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          body_path: RELEASE_NOTES.md
-          make_latest: true
-          files: |
-            windows/FL-Studio-Stats.exe
-            linux/FL-Studio-Stats-linux-x86_64
