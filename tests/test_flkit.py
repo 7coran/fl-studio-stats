@@ -469,6 +469,13 @@ class TestGUI(unittest.TestCase):
             app.v["style"].set("Tree  ├ … ╰")
             app.refresh_preview()
             seen["menus"] = len(app.cur_plans["Effects"].menus)
+            top = app.cur_plans["Effects"].menus[()]
+            row = next(i for i, (_lab, isf) in enumerate(top) if isf)     # double-click opens a folder
+            app.nb.select(3)
+            self_.update()
+            box = app.ptext.bbox(f"{row + 1}.0")
+            app.preview_open(type("E", (), {"x": box[0] + 1, "y": box[1] + 1})())
+            seen["opened"], seen["wanted"] = app.pv_folder.get(), top[row][0]
             self_.destroy()
         tkinter.Tk.mainloop = loop
         try:
@@ -477,6 +484,7 @@ class TestGUI(unittest.TestCase):
             tkinter.Tk.mainloop = orig
         self.assertEqual(seen["tabs"], 4)
         self.assertGreater(seen["menus"], 3)
+        self.assertEqual(seen["opened"], seen["wanted"])
 
 
 def tearDownModule():

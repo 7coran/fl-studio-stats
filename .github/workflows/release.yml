@@ -12,6 +12,8 @@ jobs:
         env: {PYTHONIOENCODING: utf-8}
       - run: python demo/demo.py 16
         env: {PYTHONIOENCODING: utf-8}
+      - run: python demo/flmenu.py
+        env: {PYTHONIOENCODING: utf-8}
       - shell: pwsh
         run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
         continue-on-error: true

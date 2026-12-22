@@ -1356,6 +1356,9 @@ _WS = r"[\s\u2000-\u200a\u202f\u205f]"
 KEY_FILE = re.compile(r"^([0-9A-Z])(?:" + _WS + r"*[·•|│:▸›)\-–]|" + _WS + r"{2,})")
 
 
+LEAD = re.compile(r"^([0-9A-Z]|[^\w\s])" + _WS + "+")           # a hotkey or symbol, then its padding
+
+
 def clean_segment(s):
     s = s.lstrip("› ").strip()
     m = re.match(r"^[^\w(]+\s+(.+)$", s)
@@ -2156,14 +2159,24 @@ def run_gui():
             t.tag_configure("dim", foreground="#7a7a7a")
             t.delete("1.0", "end")
             for label, isf in rows:
-                t.insert("end", label, ("folder",) if isf else ())
+                tags = ("folder",) if isf else ()
+                m = LEAD.match(label)
+                if m and self.metrics.ok:      # put the name where FL will: this window falls back to other fonts
+                    x = self.metrics.pxw(m.group())
+                    t.tag_configure(f"x{x}", tabs=(x,))
+                    label, tags = m.group(1) + "\t" + label[m.end():], tags + (f"x{x}",)
+                t.insert("end", label, tags)
                 t.insert("end", "   ›\n" if isf else "\n", ("dim",))
+            self.pv_rows = rows
             t.configure(state="disabled")
             nf = sum(1 for _, f in rows if not f)
             self.pv_count.set(f"{nf} plugins, {len(rows) - nf} folders")
 
         def preview_open(self, e):
-            line = self.ptext.get(f"@{e.x},{e.y} linestart", f"@{e.x},{e.y} lineend").rstrip(" ›")
+            i = int(self.ptext.index(f"@{e.x},{e.y}").split(".")[0]) - 1
+            if i >= len(self.pv_rows):
+                return
+            line = self.pv_rows[i][0]
             plan = self.cur_plans[self.kind.get()]
             names = list(self.pv_combo["values"])
             cur = self.pv_keys[names.index(self.pv_folder.get())]
