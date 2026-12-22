@@ -1,8 +1,7 @@
 **Windows:** download `FL-Studio-Stats.exe` and run it. If Windows says it's unrecognised: **More info → Run anyway**.
-**Linux:** download `FL-Studio-Stats-linux-x86_64`, then `chmod +x` it and run it. FL under Wine, Bottles or Lutris is found automatically.
+**Linux:** download `FL-Studio-Stats-linux-x86_64`, then `chmod +x` it and run it.
 
-- **Stats:** shows how long you've spent in FL, when you work most, and which plugins you use.
-- **Projects:** lists every project with the time you've spent on it.
-- **One-key plugins:** puts your most-used plugins on single keys in FL's plugin menu, and sorts the rest into folders.
-
-Free · offline · no account
+**Fixed in 1.1.3** (click **Apply to FL** again to get it)
+- Plugin names now line up in FL's menu on Windows.
+- Symbols that FL showed as empty boxes are gone.
+- The preview places names where FL does.

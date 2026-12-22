@@ -21,7 +21,7 @@ import threading
 from collections import defaultdict
 
 APP = "FL Studio Stats"
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 FROZEN = getattr(sys, "frozen", False)          # running as the packaged .exe
 HERE = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
 if FROZEN and os.name == "nt":
@@ -157,6 +157,8 @@ def load_config(path=CONFIG_PATH):
         for k, v in saved.items():
             if k not in DEFAULTS or isinstance(v, type(DEFAULTS[k])) or (k == "px" and isinstance(v, int)):
                 cfg[k] = v
+    if cfg["style"] not in STYLES:                # e.g. a style removed since
+        cfg["style"] = DEFAULTS["style"]
     for k in KINDS:
         if not isinstance(cfg["keys"].get(k), dict):
             cfg["keys"][k] = {}
@@ -1026,6 +1028,10 @@ FONT_FILES = {"Segoe UI": "segoeui.ttf", "Tahoma": "tahoma.ttf", "Arial": "arial
 FALLBACK_FILES = ["seguisym.ttf", "seguiemj.ttf", "segoeui.ttf", "arial.ttf", "tahoma.ttf", "msgothic.ttc",
                   "DejaVuSans.ttf", "LiberationSans-Regular.ttf", "NotoSans-Regular.ttf",
                   "NotoSansSymbols-Regular.ttf", "NotoSansSymbols2-Regular.ttf"]
+# Where FL Studio on Windows takes symbols that Segoe UI lacks, in order. Worked out from a real
+# FL menu; it is not Windows' usual order, and FL never reaches Segoe UI Symbol: a symbol in none
+# of these shows as an empty box.
+FL_FALLBACK_FILES = ["tahoma.ttf", "msjh.ttc", "malgun.ttf", "msgothic.ttc"]
 PAD_CHARS = "\u200a\u202f\u2006\u2009\u2008\u205f\u2005\u0020\u2004\u2002\u2007"
 
 
@@ -1062,12 +1068,14 @@ def find_font(fn):
 
 
 class Metrics:
-    """Text width in em using the menu font plus Windows' usual fallback fonts."""
+    """Text width in em using the menu font plus the fonts FL falls back to for symbols."""
 
     def __init__(self, family="Segoe UI", px=0):
         self.px = px or screen_px()       # menus are drawn with whole-pixel glyph advances
         self.fonts, self.primary = [], None
-        files = [FONT_FILES.get(family, family.lower().replace(" ", "") + ".ttf")] + FALLBACK_FILES
+        real = all(find_font(f) for f in ["segoeui.ttf"] + FL_FALLBACK_FILES)    # a full set of Windows fonts
+        files = ([FONT_FILES.get(family, family.lower().replace(" ", "") + ".ttf")] +
+                 (FL_FALLBACK_FILES if real else FALLBACK_FILES))
         for fn in dict.fromkeys(files):
             path = find_font(fn)
             if path:
@@ -1081,7 +1089,7 @@ class Metrics:
         self._combos = None
 
     def has(self, ch):
-        """Can this character's width be measured (is it in one of the fonts)?"""
+        """Can FL draw this character (is it in one of the fonts)?"""
         return any(f.width(ch) is not None for f in self.fonts)
 
     def w(self, s):
@@ -1137,19 +1145,18 @@ class Metrics:
 # ===========================================================================
 # Entry name styles
 # ===========================================================================
-MIXED = ("°·⁂⁎⁑⁕⁘⁙∗∘⊕⊖⊗⊘⊙⊚⊛⊜⊝⊹⋄⋆⋈⌑⌘⌬⍟□▢▫△▵▷▹▽▿◁◃◇◊○◌◎◦"
-         "☆✧✩✫✬✭✮✰✲✳✻✼❁⟡⬦⬨⬫")              # nothing wider than ~0.9 em in Segoe UI
+MIXED = ("°·⁎⁕⁘⁙∗∘⊕⊖⊗⊘⊙⊚⊛⊜⊝⊹⋄⋆⋈⌘□▢▫△▵▷▹▽▿◁◃◇◊○◌◎◦"
+         "☆✧✩✫✬✭✮✰✲✳✻✼❁")                  # only symbols FL can draw
 CIRCLED = "".join(chr(c) for c in list(range(0x2460, 0x2474)) + list(range(0x3251, 0x3260)) +
                   list(range(0x32B1, 0x32C0)))
 STYLES = {
     "Mixed symbols  ° ※ ⊕ □ ☆": ("spread", MIXED),
-    "Shapes  △ ▷ ◇ ○ ■": ("spread", "△▲▵▷►▹▽▼▿◁◄◃◇◆◈○◎●□■◘◙⬦⬨"),
+    "Shapes  △ ▷ ◇ ○ ■": ("spread", "△▲▵▷►▹▽▼▿◁◄◃◇◆◈○◎●□■◘◙"),
     "Stars  ☆ ✧ ✩ ✮ ❁": ("spread", "☆✧✩✫✬✭✮✰✲✳✻✼❁"),
     "Dots  · • ◦ ○ ●": ("spread", "·•◦∘○◌◎●"),
     "Arrows  → ▸ ➔ ➜ ➤": ("spread", "→⇒▸►➔➜➝➞➢➤"),
     "Suits  ♠ ♣ ♥ ♦": ("spread", "♠♤♣♧♥♡♦♢"),
     "Fill bars  ▏▎▍▌█": ("spread", "▏▎▍▌▋▊▉█"),
-    "Braille fill  ⠁⠃⠇⡇⣿": ("spread", "⠁⠃⠇⡇⣇⣧⣷⣿"),
     "Tree  ├ … ╰": ("tree", None),
     "Numbers  01 02 03": ("num", None),
     "Circled  ① ② ③": ("circled", None),
@@ -1278,7 +1285,7 @@ def build_plan(cfg, plugins, kind, metrics=None):
         subs = fl_sorted({q[-1] for q in tree if len(q) == len(path) + 1 and q[:-1] == path})
         files = fl_sorted(items, key=lambda t: t[0])
         fnames = [n for n, _ in files]
-        pre, fell = assign_prefixes([subs, fnames], style, custom, metrics.has if eq else None)
+        pre, fell = assign_prefixes([subs, fnames], style, custom, metrics.has if metrics is not None and metrics.ok else None)
         if fell:
             plan.notes.append(f"{'/'.join(path)}: '{style}' would break A–Z here, used '{fell}'")
         for (n, isf), p in zip([(n, True) for n in subs] + [(n, False) for n in fnames], pre):
@@ -1347,6 +1354,9 @@ def build_plan(cfg, plugins, kind, metrics=None):
 # ===========================================================================
 _WS = r"[\s\u2000-\u200a\u202f\u205f]"
 KEY_FILE = re.compile(r"^([0-9A-Z])(?:" + _WS + r"*[·•|│:▸›)\-–]|" + _WS + r"{2,})")
+
+
+LEAD = re.compile(r"^([0-9A-Z]|[^\w\s])" + _WS + "+")           # a hotkey or symbol, then its padding
 
 
 def clean_segment(s):
@@ -2149,14 +2159,24 @@ def run_gui():
             t.tag_configure("dim", foreground="#7a7a7a")
             t.delete("1.0", "end")
             for label, isf in rows:
-                t.insert("end", label, ("folder",) if isf else ())
+                tags = ("folder",) if isf else ()
+                m = LEAD.match(label)
+                if m and self.metrics.ok:      # put the name where FL will: this window falls back to other fonts
+                    x = self.metrics.pxw(m.group())
+                    t.tag_configure(f"x{x}", tabs=(x,))
+                    label, tags = m.group(1) + "\t" + label[m.end():], tags + (f"x{x}",)
+                t.insert("end", label, tags)
                 t.insert("end", "   ›\n" if isf else "\n", ("dim",))
+            self.pv_rows = rows
             t.configure(state="disabled")
             nf = sum(1 for _, f in rows if not f)
             self.pv_count.set(f"{nf} plugins, {len(rows) - nf} folders")
 
         def preview_open(self, e):
-            line = self.ptext.get(f"@{e.x},{e.y} linestart", f"@{e.x},{e.y} lineend").rstrip(" ›")
+            i = int(self.ptext.index(f"@{e.x},{e.y}").split(".")[0]) - 1
+            if i >= len(self.pv_rows):
+                return
+            line = self.pv_rows[i][0]
             plan = self.cur_plans[self.kind.get()]
             names = list(self.pv_combo["values"])
             cur = self.pv_keys[names.index(self.pv_folder.get())]

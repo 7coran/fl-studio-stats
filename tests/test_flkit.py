@@ -304,6 +304,30 @@ class TestPlugins(unittest.TestCase):
                     widths.append(m.w(lab[:-len(nm)]))
         self.assertLess(max(widths) - min(widths), 0.03)
 
+    def test_widths_match_a_real_fl_menu(self):
+        """Advances (em) read off a screenshot of FL Studio's own menu on Windows."""
+        m = F.Metrics("Segoe UI", 16)
+        if not all(F.find_font(f) for f in ["segoeui.ttf"] + F.FL_FALLBACK_FILES):
+            self.skipTest("needs Windows' fonts")
+        seen = {"\u00b0": .38, "\u25a1": .60, "\u25ab": .35, "\u25ca": .58, "\u2295": .82, "\u2298": .50,
+                "\u229d": .50, "\u2217": .50, "\u22c8": .50, "\u25b9": .50, "\u25c7": .62, "\u25ce": .62,
+                "\u2606": .85, "\u2729": 1.0, "\u2730": 1.0, "\u273c": 1.0, "\u25b7": 1.0, "\u25c1": 1.0,
+                "\u2299": 1.0, "\u2318": 1.0, "\u2058": .77, "\u2059": .77, "\u204e": .57}
+        for ch, em in seen.items():
+            self.assertAlmostEqual(m.w(ch), em, delta=0.05, msg=ch)
+        for ch in "\u2b2b\u2b26\u232c\u2311":                    # shown as empty boxes
+            self.assertFalse(m.has(ch), ch)
+        for ch in F.MIXED:
+            self.assertTrue(m.has(ch), ch)
+
+    def test_sorts_like_a_real_fl_menu(self):
+        if os.name != "nt":
+            self.skipTest("Windows' sort order")
+        seen = ["\u229d bubblegum", "\u2298 BattleFX", "\u2217 BA-1 FX Strip", "\u22c8 Cataclysm", "\u25a1 Cramit",
+                "\u25b9 Endless Smile", "\u25c7 FL Studio Mobile Rack FX", "\u25ce Gross Beat", "\u00b0 ANINA",
+                "\u2729 LOCD", "\u2730 Scintillate", "\u273c Serum 2 FX"]
+        self.assertEqual(F.fl_sorted(sorted(seen)), seen)
+
     def test_apply_import_restore_roundtrip(self):
         root = tempfile.mkdtemp(dir=TMP)
         db = make_db(root)
@@ -445,6 +469,13 @@ class TestGUI(unittest.TestCase):
             app.v["style"].set("Tree  ├ … ╰")
             app.refresh_preview()
             seen["menus"] = len(app.cur_plans["Effects"].menus)
+            top = app.cur_plans["Effects"].menus[()]
+            row = next(i for i, (_lab, isf) in enumerate(top) if isf)     # double-click opens a folder
+            app.nb.select(3)
+            self_.update()
+            box = app.ptext.bbox(f"{row + 1}.0")
+            app.preview_open(type("E", (), {"x": box[0] + 1, "y": box[1] + 1})())
+            seen["opened"], seen["wanted"] = app.pv_folder.get(), top[row][0]
             self_.destroy()
         tkinter.Tk.mainloop = loop
         try:
@@ -453,6 +484,7 @@ class TestGUI(unittest.TestCase):
             tkinter.Tk.mainloop = orig
         self.assertEqual(seen["tabs"], 4)
         self.assertGreater(seen["menus"], 3)
+        self.assertEqual(seen["opened"], seen["wanted"])
 
 
 def tearDownModule():
