@@ -20,11 +20,9 @@ Free · offline · no account
 
 ## What it does
 
-| | |
-|---|---|
-| **Stats** | Shows how long you've spent in FL, when you work most, and which plugins you use. |
-| **Projects** | Lists every project with the time you've spent on it. |
-| **One-key plugins** | Puts your most-used plugins on single keys in FL's plugin menu, and sorts the rest into folders. |
+- **Stats:** shows how long you've spent in FL, when you work most, and which plugins you use.
+- **Projects:** lists every project with the time you've spent on it.
+- **One-key plugins:** puts your most-used plugins on single keys in FL's plugin menu, and sorts the rest into folders.
 
 ## One-key plugins
 
