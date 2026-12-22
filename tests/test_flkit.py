@@ -295,7 +295,7 @@ class TestPlugins(unittest.TestCase):
         if not m.ok:
             self.skipTest("no font files on this machine")
         plan = F.build_plan(dict(self.cfg, font="DejaVu Sans"), self.plugins, "Effects", m)
-        names = {F.safe(p.name) for p in self.plugins.values()} | {"FabFilter", "Antares", "iZotope"}
+        names = {F.safe(p.name) for p in self.plugins.values()} | {"FabFilter", "Antares", "iZotope", "kHz"}
         widths = []
         for d, rows in plan.menus.items():
             for lab, _isf in rows:
@@ -386,6 +386,111 @@ class TestPlugins(unittest.TestCase):
         self.assertEqual({k: tree_snapshot(os.path.join(db, k)) for k in F.KINDS}, before)
         self.assertEqual(F.list_backups(db), [])
         self.assertFalse(os.path.exists(os.path.join(db, ".flkit_staging")))
+
+
+class TestKeepsWhatIsInTheMenus(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(dir=TMP)
+        self.db = make_db(self.root)
+        self.entry("Generators", "Sampler", "Sampler", b"smp")            # FL's own: not under Installed
+        self.entry("Generators", "Misc", "Audio Clip", b"clip")
+        self.entry("Effects", "Dynamics", "Fruity Limiter", b"my own limiter defaults")
+        self.entry("Effects", "My chains", "Vocal chain", b"chain", png=False)
+
+    def entry(self, kind, folder, name, data, png=True):
+        d = os.path.join(self.db, kind, folder, name)
+        write(d + ".fst", data)
+        if png:
+            write(d + ".nfo", f"Bitmap={name}.png\r\n".encode())
+            write(d + ".png", b"PNG" + name.encode())
+
+    def apply(self, **over):
+        cfg = dict(fresh_cfg(self.db), folders={}, **over)
+        plugins = F.load_installed(self.db, cfg)
+        F.import_layout(self.db, cfg, plugins)
+        F.apply_plans(self.db, {k: F.build_plan(cfg, plugins, k) for k in F.KINDS}, plugins)
+        return cfg
+
+    def find(self, kind, name):
+        return [(segs, open(fst, "rb").read(), png) for k, segs, stem, fst, _n, png, _p in F.menu_entries(self.db)
+                if k == kind and stem.endswith(name)]
+
+    def test_built_ins_presets_and_thumbnails_survive_repeated_applies(self):
+        for style in list(F.STYLES)[:3] + ["Numbers  01 02 03", "Circled  \u2460 \u2461 \u2462", "None (plain names)"]:
+            for _ in range(2):
+                self.apply(style=style, keys={"Effects": {}, "Generators": {}})
+                for kind, name, data in (("Generators", "Sampler", b"smp"), ("Generators", "Audio Clip", b"clip"),
+                                         ("Effects", "Fruity Limiter", b"my own limiter defaults"),
+                                         ("Effects", "Vocal chain", b"chain")):
+                    got = self.find(kind, name)
+                    self.assertEqual([g[1] for g in got], [data], (style, name))
+                    self.assertEqual(bool(got[0][2]), name != "Vocal chain", (style, name))
+        self.assertIn("My chains", self.find("Effects", "Vocal chain")[0][0][0])
+
+    def test_built_ins_come_back_from_the_oldest_backup(self):
+        plugins = F.load_installed(self.db, fresh_cfg(self.db))
+        F.apply_plans(self.db, {k: F.build_plan(fresh_cfg(self.db), plugins, k) for k in F.KINDS}, plugins)
+        for k, _s, stem, fst, *_ in list(F.menu_entries(self.db)):
+            if stem.endswith(("Sampler", "Vocal chain")):              # dropped by an older version
+                os.remove(fst)
+        names = {p.name for p in F.load_installed(self.db, fresh_cfg(self.db)).values()}
+        self.assertIn("Sampler", names)
+        self.assertNotIn("Vocal chain", names)                         # someone's own deletion is respected
+
+    def test_open_file_never_costs_an_entry(self):
+        plugins = F.load_installed(self.db, fresh_cfg(self.db))
+        plans = {k: F.build_plan(fresh_cfg(self.db), plugins, k) for k in F.KINDS}
+        before = {k: tree_snapshot(os.path.join(self.db, k)) for k in F.KINDS}
+        real = os.rename
+
+        def held(a, b, **kw):                                          # Windows: a file inside is open
+            if a == os.path.join(self.db, "Generators"):
+                raise PermissionError(13, "in use")
+            return real(a, b, **kw)
+        os.rename = held
+        try:
+            with self.assertRaises(PermissionError):
+                F.apply_plans(self.db, plans, plugins)
+        finally:
+            os.rename = real
+        self.assertEqual({k: tree_snapshot(os.path.join(self.db, k)) for k in F.KINDS}, before)
+
+
+class TestCounting(unittest.TestCase):
+    def pr(self, path, h, cid, plugins=()):
+        return {"path": path, "spent_h": h, "cid": cid, "saved": "2026-06-01T20:00", "bpm": None,
+                "plugins": list(plugins)}
+
+    def test_versions_of_a_song_are_not_added_up(self):
+        projs = [self.pr("/a.flp", 5, "1"), self.pr("/a_2.flp", 6, "1"), self.pr("/b.flp", 2, "2"), self.pr("/c.flp", 1, "")]
+        d = F.compute_dashboard(projs, [], F.usage_stats(projs), today=dt.date(2026, 6, 2))
+        self.assertEqual(d["total"], 9)
+        self.assertAlmostEqual(sum(d["daily"].values()), 9)
+
+    def test_plugin_used_both_ways_and_under_two_names(self):
+        projs = [self.pr("/a", 1, "1", [("Patcher", "", "Effect"), ("Patcher", "", "Instrument"),
+                                        ("Pro-Q 4", "", "Effect"), ("FabFilter Pro-Q 4", "", "Effect")])]
+        def p(kind, name):
+            x = F.Plugin()
+            x.kind, x.fmt, x.name, x.id = kind, "VST3", name, kind + name
+            return x
+        pl = {x.id: x for x in (p("Effects", "Patcher"), p("Generators", "Patcher"), p("Effects", "Pro-Q 4"),
+                                p("Effects", "Micro"))}
+        u = F.usage_by_id(F.usage_stats(projs), pl)
+        self.assertEqual({k: v["projects"] for k, v in u.items()},
+                         {"EffectsPatcher": 1, "GeneratorsPatcher": 1, "EffectsPro-Q 4": 1})
+        self.assertIsNone(F.match_installed("MicroShift", "Effects", pl))
+
+    def test_similar_and_non_latin_names_stay_apart(self):
+        names = ["Auto-Tune EFX", "Auto-Tune EFX+", "\u0414\u0438\u043b\u0435\u0439", "\u30b3\u30fc\u30e9\u30b9"]
+        self.assertEqual(len({F.norm(n) for n in names}), 4)
+
+    def test_moving_a_kilohearts_plugin(self):
+        x = F.Plugin()
+        x.kind, x.name, x.vendor, x.id = "Effects", "kHs Gain", "Kilohearts", "g"
+        cfg = dict(F.DEFAULTS, folders={})
+        self.assertEqual(F.folder_path(x, cfg), ("kHz", "kHz"))
+        self.assertEqual(F.folder_path(x, dict(cfg, folders={"g": "Dynamics"})), ("Dynamics",))
 
 
 class TestRobustness(unittest.TestCase):

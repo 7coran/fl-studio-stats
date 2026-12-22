@@ -27,11 +27,11 @@ Free · offline · no account
 
 Open FL's add-plugin menu and press a key. Here, **D** loads Parametric EQ 2.
 
-<img src="docs/fl-menu.png" width="784" alt="FL's add-plugin menu: 31 plugins on single keys, the rest sorted under category headings">
+<img src="docs/fl-menu-1.2.png" width="784" alt="FL's add-plugin menu: 31 plugins on single keys, the rest sorted under category headings">
 
 You pick the keys, or let the app fill them from your most-used plugins:
 
-![Plugin menus tab: keys on the left, name styles and a preview on the right](docs/plugin-menus-tab.png)
+![Plugin menus tab: keys on the left, name styles and a preview on the right](docs/plugin-menus-1.2.png)
 
 <sub>Pictures use a made-up producer's projects. The FL menu is drawn from the app's output in FL's own layout.</sub>
 
@@ -45,9 +45,9 @@ You pick the keys, or let the app fill them from your most-used plugins:
 
 ## Good to know
 
-- Hours come from FL's own counter in each project, not an estimate.
+- Hours come from FL's own counter in each project, not an estimate. Copies of a song aren't counted twice.
 - C, S, T, M and P are left free because FL uses them.
-- Your menus are backed up before any change.
+- Your menus are backed up before any change, and presets you saved in them are kept.
 - 17 ways to mark folder entries: symbols, numbers, tree and more.
 - Linux: finds FL under Wine, Bottles or Lutris.
 
