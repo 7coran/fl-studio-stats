@@ -31,6 +31,7 @@ T.GENERATORS = {"Fruity": [n for n, _ in inn], "VST3": [n for n, _ in vin]}
 db = T.make_db(HOME)
 import shutil
 for k in F.KINDS: shutil.rmtree(os.path.join(db, k, "Misc"), ignore_errors=True)
+for n in ("Sampler", "Layer", "Audio Clip", "Automation Clip"): T.write(os.path.join(db, "Generators", "Misc", n + ".fst"), n.encode())
 P = os.path.join(HOME, "Image-Line", "FL Studio", "Projects")
 names = "midnight drive,glass hearts,808 study,late bloom,pressure,afterglow,low tide,neon rain,orbit,static,velvet,lost signal,overcast,ember,daylight,nightshift,halo,undertow,paper planes,slow burn,satellite,drift,mirage,cold open,gravity,tunnel vision,shoreline,ghost notes,daydream,outro".split(",")
 today = dt.datetime.combine(dt.date.today(), dt.time()); start = today - dt.timedelta(days=345)

@@ -21,6 +21,14 @@ def ml(self):
         a.nb.select(0); grab(self, "app_stats"); a.nb.select(1); grab(self, "app_projects")
         a.nb.select(3); a.ktv.focus(""); grab(self, "app_menus")
         names = list(a.pv_combo["values"]); a.pv_folder.set([n for n in names if "Dynamics" in n and "/" not in n][0]); a.draw_preview(); grab(self, "app_menus2")
+        hd = a.ktv.winfo_rootx(); print("scale", a.scale, "status:", a.status.get())
+        from unittest import mock
+        with mock.patch("tkinter.messagebox.askyesno", return_value=True), mock.patch("tkinter.messagebox.showerror", side_effect=lambda *x, **k: print("ERR", x)):
+            a.apply(); print("apply:", a.status.get()); 
+            fh = open(next(os.path.join(d, f) for d, _, fs in os.walk(os.path.join(a.cfg["db"], "Effects")) for f in fs if f.endswith(".fst")), "rb")
+            before = sorted(os.path.join(d, f) for d, _, fs in os.walk(a.cfg["db"]) for f in fs)
+            a.apply(); after = sorted(os.path.join(d, f) for d, _, fs in os.walk(a.cfg["db"]) for f in fs)
+            print("apply while a menu file is open -> menus intact:", before == after, len(after)); fh.close()
         self.destroy()
     self.after(500, wait); orig(self)
 tkinter.Tk.mainloop = ml
