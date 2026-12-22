@@ -1680,7 +1680,8 @@ def run_gui():
         def __init__(self, root):
             self.root = root
             self.jobs = queue.Queue()                      # work handed over by the scan thread
-            self.scale = max(1.0, root.winfo_fpixels("1i") / 96) if os.name == "nt" else 1.0
+            dpi = root.winfo_fpixels("1i") if os.name == "nt" else float(os.environ.get("FLKIT_DPI") or 96)
+            self.scale = max(1.0, dpi / 96)
             self.cfg = load_config()
             self.px = self.cfg.get("px") or screen_px()
             self.projects, self.stats, self.usage = [], {}, {}
